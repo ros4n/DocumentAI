@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from './ui/button'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from './ui/dialog'
+import Sheet from './ui/sheet'
 
 interface CropImageProps {
   src: string
@@ -19,10 +19,10 @@ type DragMode = 'move' | 'nw' | 'ne' | 'sw' | 'se'
 
 const HANDLES: DragMode[] = ['nw', 'ne', 'sw', 'se']
 const HANDLE_POS: Record<Exclude<DragMode, 'move'>, string> = {
-  nw: '-left-[9px] -top-[9px] cursor-nwse-resize',
-  ne: '-right-[9px] -top-[9px] cursor-nesw-resize',
-  sw: '-left-[9px] -bottom-[9px] cursor-nesw-resize',
-  se: '-right-[9px] -bottom-[9px] cursor-nwse-resize',
+  nw: '-left-[11px] -top-[11px]',
+  ne: '-right-[11px] -top-[11px]',
+  sw: '-bottom-[11px] -left-[11px]',
+  se: '-bottom-[11px] -right-[11px]',
 }
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
@@ -34,34 +34,32 @@ export default function CropImage({ src, onCancel, onCrop }: CropImageProps) {
   const [box, setBox] = useState<Box | null>(null)
   const dragRef = useRef<{ mode: DragMode; startX: number; startY: number; box: Box } | null>(null)
 
-  useEffect(() => {
+  // Runs from the image's onLoad: the sheet mounts its content after this
+  // component's own effects, so refs are still empty there.
+  const fit = () => {
     const img = imgRef.current
     const area = areaRef.current
-    if (!img || !area) return
-    const fit = () => {
-      if (!img.naturalWidth || !img.naturalHeight) return
-      const availW = Math.max(40, area.clientWidth)
-      const availH = Math.max(40, area.clientHeight)
-      const scale = Math.min(1, availW / img.naturalWidth, availH / img.naturalHeight)
-      const w = Math.max(1, Math.round(img.naturalWidth * scale))
-      const h = Math.max(1, Math.round(img.naturalHeight * scale))
-      setView({ w, h, scale })
-      setBox((prev) => {
-        if (prev) return prev
-        const bw = Math.round(w * 0.9)
-        const bh = Math.round(h * 0.9)
-        return { x: Math.round((w - bw) / 2), y: Math.round((h - bh) / 2), w: bw, h: bh }
-      })
-    }
-    const onResize = () => fit()
-    if (img.complete) fit()
-    else img.addEventListener('load', fit)
-    window.addEventListener('resize', onResize)
-    return () => {
-      img.removeEventListener('load', fit)
-      window.removeEventListener('resize', onResize)
-    }
-  }, [src])
+    if (!img?.naturalWidth || !area) return
+    const scale = Math.min(
+      1,
+      Math.max(40, area.clientWidth - 24) / img.naturalWidth,
+      Math.max(40, area.clientHeight - 24) / img.naturalHeight
+    )
+    const w = Math.max(1, Math.round(img.naturalWidth * scale))
+    const h = Math.max(1, Math.round(img.naturalHeight * scale))
+    setView({ w, h, scale })
+    // Keep the same selection when the screen rotates or resizes.
+    setBox((prev) => {
+      if (!prev || !view) return { x: w * 0.05, y: h * 0.05, w: w * 0.9, h: h * 0.9 }
+      const k = scale / view.scale
+      return { x: prev.x * k, y: prev.y * k, w: prev.w * k, h: prev.h * k }
+    })
+  }
+
+  useEffect(() => {
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  })
 
   const onPointerDown = (e: React.PointerEvent, mode: DragMode) => {
     e.preventDefault()
@@ -121,38 +119,53 @@ export default function CropImage({ src, onCancel, onCrop }: CropImageProps) {
   }
 
   return (
-    <Dialog open onOpenChange={(o) => { if (!o) onCancel() }}>
-      <DialogContent className="wm-dialog">
-        <DialogHeader className="text-left">
-          <DialogTitle>Crop scan</DialogTitle>
-          <p className="text-xs text-text-muted">Drag inside the box to move, corners to resize.</p>
-        </DialogHeader>
-
+    <Sheet
+      full
+      title="Crop"
+      onClose={onCancel}
+      actions={
+        <>
+          <Button variant="outline" className="flex-1" onClick={reset}>Whole page</Button>
+          <Button className="flex-1" onClick={apply}>Crop</Button>
+        </>
+      }
+    >
         <div
           ref={areaRef}
-          className="relative flex h-[min(58dvh,500px)] touch-none select-none items-center justify-center overflow-hidden rounded-xl border border-border bg-surface-sunken"
+          className="relative flex h-full min-h-64 touch-none select-none items-center justify-center"
           onPointerMove={onPointerMove}
           onPointerUp={endDrag}
           onPointerCancel={endDrag}
         >
+          <div className="relative overflow-visible" style={view ? { width: view.w, height: view.h } : undefined}>
           <img
             ref={imgRef}
             src={src}
             alt="Crop preview"
+            onLoad={fit}
             className="block max-w-none"
             style={view ? { width: view.w, height: view.h } : undefined}
             draggable={false}
           />
           {view && box && (
             <div
-              className="absolute cursor-move touch-none border-[1.5px] border-accent bg-accent/10 shadow-[0_0_0_9999px_rgba(8,12,22,0.55)]"
-              style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+              aria-hidden
+              className="pointer-events-none absolute inset-0 bg-black/55"
+              style={{
+                clipPath: `path(evenodd, 'M0 0H${view.w}V${view.h}H0Z M${box.x} ${box.y}H${box.x + box.w}V${box.y + box.h}H${box.x}Z')`,
+              }}
+            />
+          )}
+          {view && box && (
+            <div
+              className="absolute cursor-move touch-none border-2 border-accent"
+              style={{ left: box.x, top: box.y, width: box.w, height: box.h, outline: '1px solid #fff' }}
               onPointerDown={(e) => onPointerDown(e, 'move')}
             >
               {HANDLES.map((corner) => (
                 <div
                   key={corner}
-                  className={`absolute size-[18px] rounded border-2 border-white bg-accent ${HANDLE_POS[corner as Exclude<DragMode, 'move'>]}`}
+                  className={`absolute size-[22px] touch-none rounded-full border-2 border-white bg-accent after:absolute after:-inset-3.5 after:content-[''] ${HANDLE_POS[corner as Exclude<DragMode, 'move'>]}`}
                   onPointerDown={(e) => {
                     e.stopPropagation()
                     onPointerDown(e, corner)
@@ -161,14 +174,8 @@ export default function CropImage({ src, onCancel, onCrop }: CropImageProps) {
               ))}
             </div>
           )}
+          </div>
         </div>
-
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-          <Button variant="secondary" onClick={reset}>Reset</Button>
-          <Button variant="secondary" onClick={onCancel}>Cancel</Button>
-          <Button onClick={apply}>Crop</Button>
-        </div>
-      </DialogContent>
-    </Dialog>
+    </Sheet>
   )
 }

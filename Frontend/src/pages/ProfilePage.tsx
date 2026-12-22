@@ -1,92 +1,58 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ReactNode, ChangeEvent } from 'react'
-import { motion } from 'framer-motion'
-import { loadProfile, saveProfile, fetchProfileFromServer, saveProfileToServer } from '../lib/profile'
+import type { ChangeEvent, InputHTMLAttributes } from 'react'
+import { loadProfile, saveProfileToServer, stageProfile, syncProfile } from '../lib/profile'
 import type { ProfileData } from '../lib/profile'
 import { getSession } from '../lib/api'
 import { Button } from '../components/ui/button'
-import { staggerChild, staggerParent } from '../lib/motion'
-import { getThemePreference, setThemePreference } from '../lib/theme'
-import type { ThemePreference } from '../lib/theme'
-import {
-  User,
-  MapPin,
-  Briefcase,
-  IdentificationCard,
-  Plus,
-  X,
-  Check,
-  SignOut,
-  SpinnerGap,
-} from '../components/icons'
-
-interface ProfilePageProps {
-  showToast: (msg: string) => void
-  onLogout: () => void
-}
+import IconButton from '../components/ui/IconButton'
+import { Plus, X } from '../components/icons'
 
 type FieldKey = keyof Omit<ProfileData, 'customFields'>
-type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'offline'
+type SaveState = 'idle' | 'saving' | 'saved' | 'offline'
 
-const FIELD_LABELS: Record<FieldKey, string> = {
-  fullName: 'Full name',
-  firstName: 'First name',
-  lastName: 'Last name',
-  email: 'Email',
-  phone: 'Phone',
-  dob: 'Date of birth',
-  address: 'Street address',
-  city: 'City',
-  state: 'State / Region',
-  zip: 'ZIP / Postal code',
-  country: 'Country',
-  employer: 'Employer',
-  occupation: 'Occupation',
-  gender: 'Gender',
-  maritalStatus: 'Marital status',
-  nationality: 'Nationality',
-  idNumber: 'ID number',
+interface FieldSpec extends InputHTMLAttributes<HTMLInputElement> {
+  key: FieldKey
+  label: string
+  half?: boolean
 }
 
-const SECTIONS: Array<{
-  title: string
-  icon: ReactNode
-  fields: Array<{ key: FieldKey; wide?: boolean; type?: string }>
-}> = [
+const SECTIONS: Array<{ title: string; fields: FieldSpec[] }> = [
   {
     title: 'Personal',
-    icon: <User size={15} />,
     fields: [
-      { key: 'fullName', wide: true },
-      { key: 'firstName' },
-      { key: 'lastName' },
-      { key: 'email', wide: true },
-      { key: 'phone' },
-      { key: 'dob', type: 'date' },
-      { key: 'gender' },
-      { key: 'maritalStatus' },
+      { key: 'fullName', label: 'Full name', autoComplete: 'name', autoCapitalize: 'words' },
+      { key: 'firstName', label: 'First name', half: true, autoComplete: 'given-name', autoCapitalize: 'words' },
+      { key: 'lastName', label: 'Last name', half: true, autoComplete: 'family-name', autoCapitalize: 'words' },
+      { key: 'email', label: 'Email', type: 'email', autoComplete: 'email' },
+      { key: 'phone', label: 'Phone', type: 'tel', autoComplete: 'tel' },
+      { key: 'dob', label: 'Date of birth', type: 'date', autoComplete: 'bday' },
+      { key: 'gender', label: 'Gender', half: true },
+      { key: 'maritalStatus', label: 'Marital status', half: true },
     ],
   },
   {
     title: 'Address',
-    icon: <MapPin size={15} />,
     fields: [
-      { key: 'address', wide: true },
-      { key: 'city' },
-      { key: 'state' },
-      { key: 'zip' },
-      { key: 'country' },
+      { key: 'address', label: 'Street address', autoComplete: 'street-address', autoCapitalize: 'words' },
+      { key: 'city', label: 'City', half: true, autoComplete: 'address-level2', autoCapitalize: 'words' },
+      { key: 'state', label: 'State or region', half: true, autoComplete: 'address-level1', autoCapitalize: 'words' },
+      { key: 'zip', label: 'Postal code', half: true, autoComplete: 'postal-code', autoCapitalize: 'characters' },
+      { key: 'country', label: 'Country', half: true, autoComplete: 'country-name', autoCapitalize: 'words' },
     ],
   },
   {
     title: 'Work',
-    icon: <Briefcase size={15} />,
-    fields: [{ key: 'employer', wide: true }, { key: 'occupation' }],
+    fields: [
+      { key: 'employer', label: 'Employer', autoComplete: 'organization', autoCapitalize: 'words' },
+      { key: 'occupation', label: 'Occupation', autoComplete: 'organization-title', autoCapitalize: 'words' },
+    ],
   },
   {
     title: 'Identity',
-    icon: <IdentificationCard size={15} />,
-    fields: [{ key: 'nationality' }, { key: 'idNumber' }],
+    fields: [
+      { key: 'nationality', label: 'Nationality', autoCapitalize: 'words' },
+      { key: 'idNumber', label: 'ID number', autoComplete: 'off', autoCapitalize: 'characters' },
+    ],
   },
 ]
 
@@ -99,290 +65,171 @@ function cleanCustomFields(profile: ProfileData): ProfileData {
   }
 }
 
-const inputCls =
-  'h-10 w-full rounded-lg border border-border bg-surface-raised px-3 text-sm text-text outline-none transition-colors placeholder:text-text-faint focus:border-accent'
-
-function SaveIndicator({ state }: { state: SaveState }) {
-  if (state === 'idle') return null
-  const map: Record<Exclude<SaveState, 'idle'>, ReactNode> = {
-    dirty: <span className="text-text-muted">Editing…</span>,
-    saving: (
-      <span className="flex items-center gap-1.5 text-text-muted">
-        <SpinnerGap size={13} className="animate-spin" />
-        Saving…
-      </span>
-    ),
-    saved: (
-      <span className="flex items-center gap-1 text-success">
-        <Check size={13} weight="bold" />
-        Saved
-      </span>
-    ),
-    offline: <span className="text-warning">Saved locally, will sync</span>,
-  }
-  return <span className="text-xs font-medium">{map[state]}</span>
+const SAVE_TEXT: Record<SaveState, string> = {
+  idle: 'Changes save as you type.',
+  saving: 'Saving…',
+  saved: 'Saved',
+  offline: "Saved on this phone. It will upload when you're back online.",
 }
 
-const THEME_OPTIONS: Array<{ value: ThemePreference; label: string }> = [
-  { value: 'system', label: 'System' },
-  { value: 'light', label: 'Light' },
-  { value: 'dark', label: 'Dark' },
-]
-
-function ThemeControl() {
-  const [pref, setPref] = useState<ThemePreference>(getThemePreference)
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-surface-raised p-4">
-      <div>
-        <h2 className="font-display text-sm font-semibold">Appearance</h2>
-        <p className="mt-0.5 text-xs text-text-muted">Follows your device unless you pick one.</p>
-      </div>
-      <div className="flex shrink-0 rounded-full bg-surface-sunken p-0.5 text-[11px] font-medium">
-        {THEME_OPTIONS.map((o) => (
-          <button
-            key={o.value}
-            onClick={() => {
-              setPref(o.value)
-              setThemePreference(o.value)
-            }}
-            className={`rounded-full px-2.5 py-1 transition-colors ${
-              pref === o.value ? 'bg-surface-raised text-text shadow-sm' : 'text-text-muted'
-            }`}
-          >
-            {o.label}
-          </button>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-export default function ProfilePage({ showToast, onLogout }: ProfilePageProps) {
+export default function ProfilePage({ onLogout }: { onLogout: () => void }) {
   const [profile, setProfile] = useState<ProfileData>(loadProfile)
-  const [loading, setLoading] = useState(false)
   const [saveState, setSaveState] = useState<SaveState>('idle')
-  const hydratedRef = useRef(false)
   const profileRef = useRef(profile)
-  const timerRef = useRef<number | null>(null)
-
-  useEffect(() => {
-    profileRef.current = profile
-  }, [profile])
+  const timerRef = useRef<number | undefined>(undefined)
+  const editedRef = useRef(false)
 
   useEffect(() => {
     const session = getSession()
-    if (!session) {
-      hydratedRef.current = true
-      return
-    }
+    if (!session) return
     let cancelled = false
-    setLoading(true)
-    fetchProfileFromServer(session.token)
-      .then((server) => {
-        if (cancelled) return
-        const local = loadProfile()
-        if (!local.fullName.trim() && !server.fullName.trim()) return
-        setProfile(server)
-      })
-      .catch(() => {
-        if (!cancelled) showToast('Offline — showing saved local details')
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false)
-          window.setTimeout(() => {
-            hydratedRef.current = true
-          }, 300)
-        }
-      })
+    const pull = () =>
+      syncProfile(session.token)
+        .then((synced) => {
+          // Never replace the form under someone who has started typing.
+          if (cancelled || editedRef.current) return
+          profileRef.current = synced
+          setProfile(synced)
+          setSaveState('idle')
+        })
+        .catch(() => {
+          if (!cancelled && !editedRef.current) setSaveState('offline')
+        })
+    void pull()
+    const onOnline = () => {
+      if (editedRef.current) void persist()
+      else void pull()
+    }
+    window.addEventListener('online', onOnline)
     return () => {
       cancelled = true
+      window.removeEventListener('online', onOnline)
     }
-  }, [showToast])
-
-  const persist = async () => {
-    const cleaned = cleanCustomFields(profileRef.current)
-    setProfile(cleaned)
-    profileRef.current = cleaned
-    const session = getSession()
-    if (session) {
-      setSaveState('saving')
-      try {
-        await saveProfileToServer(session.token, cleaned)
-        setSaveState('saved')
-      } catch {
-        saveProfile(cleaned)
-        setSaveState('offline')
-      }
-    } else {
-      saveProfile(cleaned)
-      setSaveState('saved')
-    }
-  }
-
-  const scheduleAutosave = () => {
-    if (!hydratedRef.current || loading) return
-    setSaveState('dirty')
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current)
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null
-      void persist()
-    }, 900)
-  }
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current)
-        void persist()
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const update = (key: FieldKey) => (e: ChangeEvent<HTMLInputElement>) => {
-    setProfile((prev) => ({ ...prev, [key]: e.target.value }))
-    scheduleAutosave()
+  const persist = async () => {
+    window.clearTimeout(timerRef.current)
+    timerRef.current = undefined
+    // Half-finished custom rows stay on screen but aren't sent.
+    const cleaned = cleanCustomFields(profileRef.current)
+    const session = getSession()
+    if (!session) return
+    setSaveState('saving')
+    try {
+      await saveProfileToServer(session.token, cleaned)
+      setSaveState('saved')
+    } catch {
+      setSaveState('offline')
+    }
   }
 
-  const updateCustom = (index: number, patch: Partial<{ label: string; value: string }>) => {
-    setProfile((prev) => ({
-      ...prev,
-      customFields: prev.customFields.map((f, i) => (i === index ? { ...f, ...patch } : f)),
-    }))
-    scheduleAutosave()
+  // Leaving the tab mid-debounce still uploads the last edit.
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== undefined) void persist()
+    }
+  }, [])
+
+  const edit = (next: ProfileData) => {
+    editedRef.current = true
+    profileRef.current = next
+    setProfile(next)
+    // On the phone at once; to the server when typing pauses.
+    stageProfile(cleanCustomFields(next))
+    window.clearTimeout(timerRef.current)
+    timerRef.current = window.setTimeout(() => void persist(), 900)
   }
 
-  const addCustomField = () => {
-    setProfile((prev) => ({
-      ...prev,
-      customFields: [...prev.customFields, { label: '', value: '' }],
-    }))
-    scheduleAutosave()
-  }
-
-  const removeCustomField = (index: number) => {
-    setProfile((prev) => ({
-      ...prev,
-      customFields: prev.customFields.filter((_, i) => i !== index),
-    }))
-    scheduleAutosave()
-  }
+  const editCustom = (index: number, patch: Partial<{ label: string; value: string }>) =>
+    edit({
+      ...profile,
+      customFields: profile.customFields.map((f, i) => (i === index ? { ...f, ...patch } : f)),
+    })
 
   return (
-    <div className="flex flex-1 flex-col gap-5 pb-4">
-      <header className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="font-display text-xl font-semibold tracking-tight">My details</h1>
-          <p className="mt-0.5 text-sm text-text-muted">
-            Used to auto-fill scanned forms. Saved automatically.
-          </p>
-        </div>
-        <SaveIndicator state={saveState} />
-      </header>
+    <div className="pb-8">
+      <p className="text-[15px] leading-relaxed text-text-muted">
+        Snappy fills forms from what you enter here.{' '}
+        <span role="status" className={saveState === 'offline' ? 'text-warning' : ''}>
+          {SAVE_TEXT[saveState]}
+        </span>
+      </p>
 
-      <motion.div
-        className="flex flex-col gap-4"
-        variants={staggerParent}
-        initial="initial"
-        animate="animate"
-      >
-        {SECTIONS.map((section) => {
-          const filledCount = section.fields.filter((f) => profile[f.key].trim()).length
-          return (
-            <motion.section
-              key={section.title}
-              variants={staggerChild}
-              className="rounded-2xl border border-border bg-surface-raised p-4"
-            >
-              <div className="mb-3 flex items-center gap-2">
-                <span className="grid size-7 place-items-center rounded-lg bg-accent-soft text-accent">
-                  {section.icon}
-                </span>
-                <h2 className="flex-1 font-display text-sm font-semibold">{section.title}</h2>
-                <span className="text-xs text-text-faint">
-                  {filledCount}/{section.fields.length}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                {section.fields.map(({ key, wide, type }) => (
-                  <div key={key} className={`flex flex-col gap-1 ${wide ? 'col-span-2' : ''}`}>
-                    <label htmlFor={`profile-${key}`} className="text-xs font-medium text-text-muted">
-                      {FIELD_LABELS[key]}
-                    </label>
-                    <input
-                      id={`profile-${key}`}
-                      className={inputCls}
-                      value={profile[key]}
-                      onChange={update(key)}
-                      placeholder="Not set"
-                      type={type ?? 'text'}
-                      autoCapitalize={type === 'date' ? undefined : 'words'}
-                      spellCheck={false}
-                    />
-                  </div>
-                ))}
-              </div>
-            </motion.section>
-          )
-        })}
-
-        <motion.section
-          variants={staggerChild}
-          className="rounded-2xl border border-border bg-surface-raised p-4"
-        >
-          <div className="mb-3 flex items-center gap-2">
-            <span className="grid size-7 place-items-center rounded-lg bg-accent-soft text-accent">
-              <Plus size={15} />
-            </span>
-            <h2 className="flex-1 font-display text-sm font-semibold">Custom fields</h2>
-            <span className="text-xs text-text-faint">{profile.customFields.length}</span>
-          </div>
-          <p className="mb-3 text-xs text-text-muted">
-            Add your own fields, e.g. Passport Number. These are also matched when auto-filling.
-          </p>
-          <div className="flex flex-col gap-2">
-            {profile.customFields.map((field, index) => (
-              <div key={index} className="flex items-center gap-2">
+      {SECTIONS.map((section) => (
+        <section key={section.title} className="mt-8">
+          <h2 className="mb-4 text-lg font-semibold">{section.title}</h2>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-4">
+            {section.fields.map(({ key, label, half, ...input }) => (
+              <label key={key} className={half ? '' : 'col-span-2'}>
+                <span className="mb-1.5 block text-sm font-medium">{label}</span>
                 <input
-                  className={`${inputCls} flex-1`}
-                  value={field.label}
-                  onChange={(e) => updateCustom(index, { label: e.target.value })}
-                  placeholder="Field label"
-                  autoCapitalize="words"
+                  className="field"
+                  value={profile[key]}
+                  onChange={(e: ChangeEvent<HTMLInputElement>) => edit({ ...profile, [key]: e.target.value })}
                   spellCheck={false}
+                  {...input}
                 />
-                <input
-                  className={`${inputCls} flex-1`}
-                  value={field.value}
-                  onChange={(e) => updateCustom(index, { value: e.target.value })}
-                  placeholder="Value"
-                  spellCheck={false}
-                />
-                <button
-                  type="button"
-                  onClick={() => removeCustomField(index)}
-                  aria-label={`Remove ${field.label || 'field'}`}
-                  className="grid size-8 shrink-0 place-items-center rounded-lg text-text-faint transition-colors hover:bg-danger-soft hover:text-danger"
-                >
-                  <X size={16} />
-                </button>
-              </div>
+              </label>
             ))}
-            <Button variant="secondary" className="mt-1 w-full" onClick={addCustomField}>
-              <Plus size={16} />
-              Add field
-            </Button>
           </div>
-        </motion.section>
-      </motion.div>
+        </section>
+      ))}
 
-      <ThemeControl />
+      <section className="mt-8">
+        <h2 className="text-lg font-semibold">Anything else</h2>
+        <p className="mt-1 text-sm leading-relaxed text-text-muted">
+          Add details your forms often ask for, such as a passport number or next of kin.
+        </p>
+        <ul className="mt-4 flex flex-col gap-3">
+          {profile.customFields.map((field, index) => (
+            <li key={index} className="flex items-center gap-2">
+              <input
+                className="field"
+                aria-label="Field name"
+                placeholder="Name"
+                value={field.label}
+                maxLength={100}
+                onChange={(e) => editCustom(index, { label: e.target.value })}
+              />
+              <input
+                className="field"
+                aria-label={`Value for ${field.label || 'new field'}`}
+                placeholder="Value"
+                value={field.value}
+                maxLength={300}
+                onChange={(e) => editCustom(index, { value: e.target.value })}
+              />
+              <IconButton
+                label={`Remove ${field.label || 'field'}`}
+                className="-mr-3"
+                onClick={() =>
+                  edit({ ...profile, customFields: profile.customFields.filter((_, i) => i !== index) })
+                }
+              >
+                <X size={20} />
+              </IconButton>
+            </li>
+          ))}
+        </ul>
+        <Button
+          variant="tonal"
+          className="mt-4"
+          onClick={() => setProfile((p) => {
+            const next = { ...p, customFields: [...p.customFields, { label: '', value: '' }] }
+            profileRef.current = next
+            editedRef.current = true
+            return next
+          })}
+        >
+          <Plus size={18} />
+          Add a detail
+        </Button>
+      </section>
 
-      <Button variant="outline" className="w-full" onClick={onLogout}>
-        <SignOut size={16} />
-        Log out
-      </Button>
+      <div className="mt-10 border-t border-border pt-4">
+        <p className="text-sm text-text-muted">Signed in as {getSession()?.user.email}</p>
+        <Button variant="danger" className="-ml-6 mt-1" onClick={onLogout}>Log out</Button>
+      </div>
     </div>
   )
 }
