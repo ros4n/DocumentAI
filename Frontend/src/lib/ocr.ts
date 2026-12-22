@@ -28,6 +28,19 @@ async function loadPdfJs() {
   return pdfjsLib
 }
 
+async function openPdf(file: File | Blob) {
+  const pdfjsLib = await loadPdfJs()
+  try {
+    return await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise
+  } catch (err) {
+    throw new Error(
+      (err as Error).name === 'PasswordException'
+        ? 'This PDF is password-protected. Remove the password and try again.'
+        : "This PDF couldn't be opened. It may be damaged."
+    )
+  }
+}
+
 export interface RasterizedPage {
   dataUrl: string
   width: number
@@ -43,9 +56,7 @@ export async function rasterizePdfPages(
   onProgress?: (page: number, total: number) => void,
   opts?: { maxPages?: number }
 ): Promise<RasterizedPage[]> {
-  const pdfjsLib = await loadPdfJs()
-  const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer() })
-    .promise
+  const doc = await openPdf(file)
   const limit = Math.min(doc.numPages, opts?.maxPages ?? doc.numPages)
   const pages: RasterizedPage[] = []
   for (let i = 1; i <= limit; i++) {
@@ -66,8 +77,7 @@ export async function rasterizePdfPages(
 }
 
 export async function getPdfPageCount(file: File | Blob): Promise<number> {
-  const pdfjsLib = await loadPdfJs()
-  const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise
+  const doc = await openPdf(file)
   return doc.numPages
 }
 
@@ -112,6 +122,10 @@ export function getOcrWorker(): Promise<Worker> {
     workerPromise = import('tesseract.js').then(({ createWorker }) =>
       createWorker('eng')
     )
+    // Don't cache a failed download, or every later scan fails too.
+    workerPromise.catch(() => {
+      workerPromise = null
+    })
   }
   return workerPromise
 }
@@ -202,10 +216,11 @@ export async function serverRecognize(
   return out.trim()
 }
 
-export async function testOcrServer(): Promise<string> {
-  const base = getServerUrl()
+/** Tests the values passed in, which may not be saved yet. */
+export async function testOcrServer(url: string, key: string): Promise<string> {
+  const base = url.trim().replace(/\/+$/, '')
   const endpoint = base.endsWith('/v1') ? base : `${base}/v1`
-  const apiKey = getServerKey()
+  const apiKey = key.trim()
   const res = await fetch(`${endpoint}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -278,7 +293,8 @@ export async function extractTextFromPdf(
   if (session) {
     try {
       const result = await apiOcr(session.token, file)
-      return { text: result.text.trim(), engine: 'backend', pages: result.pages }
+      const text = result.text.replace(/^--- PAGE (\d+) ---$/gm, 'Page $1').trim()
+      return { text, engine: 'backend', pages: result.pages }
     } catch (err) {
       errors.push(`API: ${(err as Error).message}`)
     }
@@ -292,7 +308,7 @@ export async function extractTextFromPdf(
     let text = ''
     for (let i = 0; i < pages.length; i++) {
       onProgress?.(i + 1, total)
-      text += `--- PAGE ${i + 1} ---\n${await recognizeLocal(pages[i])}\n\n`
+      text += `Page ${i + 1}\n${await recognizeLocal(pages[i])}\n\n`
     }
     return text.trim()
   }

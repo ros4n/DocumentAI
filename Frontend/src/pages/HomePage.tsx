@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { MotionConfig, motion } from 'framer-motion'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { MotionConfig } from 'framer-motion'
 import { toast } from 'sonner'
 
 import ProfilePage from './ProfilePage'
@@ -7,259 +7,209 @@ import CaptureFlow from './home/CaptureFlow'
 import TabBar from '../components/TabBar'
 import type { Tab } from '../components/TabBar'
 import ScansLibrary from '../components/ScansLibrary'
-import HistoryList from '../components/HistoryList'
+import type { LoadState } from '../components/ScansLibrary'
 import ScanDetailDialog from '../components/dialogs/ScanDetailDialog'
 import EngineSettingsDialog from '../components/dialogs/EngineSettingsDialog'
 import FullscreenImageViewer from '../components/FullscreenImageViewer'
-import { Avatar, AvatarFallback } from '../components/ui/avatar'
+import IconButton from '../components/ui/IconButton'
 import { Gear } from '../components/icons'
-import {
-  apiDeleteScan,
-  apiListScans,
-  apiRenameScan,
-  getSession,
-} from '../lib/api'
+import { apiDeleteScan, apiListScans, apiUpdateScan, getSession } from '../lib/api'
 import type { ScanRecord } from '../lib/api'
+import { syncProfile } from '../lib/profile'
+import { takeSharedFile } from '../lib/sharedFile'
+import { useBackHandler } from '../hooks/useBackHandler'
 import { useEngineSettings } from '../hooks/useEngineSettings'
 
-interface HomePageProps {
-  onLogout: () => void
-}
+const TITLES: Record<Tab, string> = { scan: 'Snappy', scans: 'My scans', details: 'My details' }
+const UNDO_MS = 5000
 
-const TAB_INDEX: Record<Tab, number> = { home: 0, scans: 1, history: 2, profile: 3 }
-
-// Enter-only, keyed on the active tab. AnimatePresence exit is not used
-// here: framer-motion 12.43 + React 19 leaves exiting children mounted
-// under `mode="wait"`, which strands the previous panel on screen.
-const tabTransition = { duration: 0.24, ease: [0.22, 1, 0.36, 1] as const }
-
-export default function HomePage({ onLogout }: HomePageProps) {
-  const session = getSession()
-  const userName = session?.user?.name?.trim() ?? ''
-  const firstName = userName.split(/\s+/)[0] ?? ''
-  const avatarLetter = (userName[0] ?? 'S').toUpperCase()
-
-  const [tab, setTab] = useState<Tab>('home')
-  const [tabDir, setTabDir] = useState(0)
-
+export default function HomePage({ onLogout }: { onLogout: () => void }) {
+  const [tab, setTab] = useState<Tab>('scan')
   const [scans, setScans] = useState<ScanRecord[]>([])
-  const [scanDetail, setScanDetail] = useState<ScanRecord | null>(null)
-  const [nameDraft, setNameDraft] = useState('')
-  const [historySearch, setHistorySearch] = useState('')
-  const [historyType, setHistoryType] = useState('')
-  const [historyStatus, setHistoryStatus] = useState('')
-  const [detailInspect, setDetailInspect] = useState<ScanRecord | null>(null)
-
+  const [listState, setListState] = useState<LoadState>('loading')
+  const [openId, setOpenId] = useState<number | null>(null)
+  const [inspecting, setInspecting] = useState(false)
+  const [sharedFile, setSharedFile] = useState<File | null>(null)
+  const mainRef = useRef<HTMLElement>(null)
   const settings = useEngineSettings()
 
-  useEffect(() => {
-    const s = getSession()
-    if (!s) return
-    let cancelled = false
-    apiListScans(s.token)
-      .then((list) => {
-        if (!cancelled) setScans(list)
-      })
-      .catch(() => {
-        if (!cancelled) toast('Could not load scan history')
-      })
-    return () => {
-      cancelled = true
+  const loadScans = useCallback(async () => {
+    const session = getSession()
+    if (!session) return
+    setListState('loading')
+    try {
+      const list = await apiListScans(session.token)
+      // Keep anything created while the request was in flight, and keep rows
+      // hidden that are waiting out their undo.
+      setScans((prev) => [
+        ...prev.filter((p) => !list.some((s) => s.id === p.id)),
+        ...list.filter((s) => !pendingDeletes.current.has(s.id)),
+      ])
+      setListState('ready')
+    } catch {
+      setListState('error')
     }
   }, [])
 
   useEffect(() => {
-    if (scanDetail) setNameDraft(scanDetail.name)
-  }, [scanDetail?.id, scanDetail?.name])
+    void loadScans()
+    // Fetch saved details up front: filling needs them on a new phone too.
+    const session = getSession()
+    if (session) syncProfile(session.token).catch(() => { /* the cached copy is used */ })
+    void takeSharedFile().then((file) => {
+      if (file) {
+        setTab('scan')
+        setSharedFile(file)
+      }
+    })
+  }, [loadScans])
+
+  // Android convention: Back from any other tab returns to the first one.
+  useBackHandler(tab !== 'scan', () => setTab('scan'))
 
   const changeTab = (next: Tab) => {
-    if (next === tab) return
-    setTabDir(TAB_INDEX[next] - TAB_INDEX[tab])
+    if (next === tab) mainRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
     setTab(next)
   }
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 })
+  }, [tab])
+
+  // Snackbars sit above the shutter / main actions, not on top of them.
+  useEffect(() => {
+    const root = document.documentElement
+    root.style.setProperty('--toast-bottom', tab === 'scan' ? '204px' : '88px')
+    return () => {
+      root.style.removeProperty('--toast-bottom')
+    }
+  }, [tab])
 
   const upsertScan = (record: ScanRecord) =>
-    setScans((prev) => {
-      const exists = prev.some((s) => s.id === record.id)
-      return exists ? prev.map((s) => (s.id === record.id ? record : s)) : [record, ...prev]
+    setScans((prev) =>
+      prev.some((s) => s.id === record.id)
+        ? prev.map((s) => (s.id === record.id ? record : s))
+        : [record, ...prev]
+    )
+
+  /* Deleting hides the row at once and tells the server when the undo window
+     closes, or straight away if the app is being closed. */
+  const pendingDeletes = useRef(new Map<number, { scan: ScanRecord; timer: number }>())
+
+  const restore = (scan: ScanRecord) =>
+    setScans((prev) => [...prev, scan].sort((a, b) => b.created_at.localeCompare(a.created_at)))
+
+  const commitDelete = useCallback((id: number) => {
+    const entry = pendingDeletes.current.get(id)
+    const session = getSession()
+    if (!entry || !session) return
+    window.clearTimeout(entry.timer)
+    pendingDeletes.current.delete(id)
+    apiDeleteScan(session.token, id).catch(() => {
+      restore(entry.scan)
+      toast.error("Couldn't delete the scan. Check your connection.")
     })
+  }, [])
 
-  const filteredScans = scans.filter((s) => {
-    const q = historySearch.trim().toLowerCase()
-    if (q && !s.ocr_text.toLowerCase().includes(q)) return false
-    if (historyType && s.scan_type !== historyType) return false
-    if (historyStatus === 'filled' && !s.filled_at) return false
-    if (historyStatus === 'ocr' && s.filled_at) return false
-    return true
-  })
-
-  const deleteScan = async (id: number) => {
-    const s = getSession()
-    if (!window.confirm('Delete this scan?')) return
-    if (s) {
-      try {
-        await apiDeleteScan(s.token, id)
-      } catch {
-        toast('Could not delete on server')
-      }
+  useEffect(() => {
+    const flush = () => [...pendingDeletes.current.keys()].forEach(commitDelete)
+    window.addEventListener('pagehide', flush)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      flush()
     }
-    setScans((prev) => prev.filter((x) => x.id !== id))
-    setScanDetail((prev) => (prev && prev.id === id ? null : prev))
+  }, [commitDelete])
+
+  const deleteScan = (scan: ScanRecord) => {
+    setOpenId(null)
+    setScans((prev) => prev.filter((s) => s.id !== scan.id))
+    pendingDeletes.current.set(scan.id, {
+      scan,
+      timer: window.setTimeout(() => commitDelete(scan.id), UNDO_MS),
+    })
+    toast('Scan deleted', {
+      duration: UNDO_MS - 200,
+      action: {
+        label: 'Undo',
+        onClick: () => {
+          const entry = pendingDeletes.current.get(scan.id)
+          if (!entry) return
+          window.clearTimeout(entry.timer)
+          pendingDeletes.current.delete(scan.id)
+          restore(scan)
+        },
+      },
+    })
   }
 
   const renameScan = async (id: number, name: string) => {
-    const s = getSession()
-    if (!s) return
+    const session = getSession()
+    if (!session) return
     try {
-      const updated = await apiRenameScan(s.token, id, name.trim())
-      setScans((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
-      setScanDetail((prev) => (prev && prev.id === updated.id ? updated : prev))
+      upsertScan(await apiUpdateScan(session.token, id, { name }))
     } catch {
-      toast('Could not rename — server offline')
+      toast.error("Couldn't rename the scan. Check your connection.")
     }
   }
 
-  const downloadImage = (dataUrl: string, name: string) => {
-    const a = document.createElement('a')
-    a.href = dataUrl
-    a.download = name
-    a.click()
-  }
+  const openScan = scans.find((s) => s.id === openId) ?? null
 
   return (
     <MotionConfig reducedMotion="user">
-    <div className="flex min-h-[100dvh] flex-col">
-      <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-border bg-surface-page/90 px-5 py-3 backdrop-blur-md">
-        <div className="flex items-center gap-3">
-          <Avatar
-            size="lg"
-            className="grid size-10 place-items-center rounded-full bg-[image:var(--accent-grad)] text-[15px] font-bold text-text-on-accent shadow-sm"
-          >
-            <AvatarFallback className="bg-transparent text-inherit">{avatarLetter}</AvatarFallback>
-          </Avatar>
-          <div className="leading-tight">
-            <p className="text-xs text-text-muted">Hey {firstName || 'there'}</p>
-            <div className="flex items-center gap-1.5">
-              <img className="h-[18px] w-5" src="/icon.svg" alt="" />
-              <p className="font-display text-[17px] font-semibold tracking-tight">Snappy</p>
-            </div>
+      <div className="flex h-full flex-col">
+        <header className="flex h-16 shrink-0 items-center gap-3 pl-5 pr-2 pt-[env(safe-area-inset-top)]">
+          {tab === 'scan' && <img src="/icon.svg" alt="" className="size-8" />}
+          <p className="flex-1 truncate text-[22px] font-semibold" role={tab === 'scan' ? undefined : 'heading'} aria-level={tab === 'scan' ? undefined : 1}>
+            {TITLES[tab]}
+          </p>
+          <IconButton label="Settings" onClick={settings.openSettings}>
+            <Gear size={24} />
+          </IconButton>
+        </header>
+
+        <main ref={mainRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5">
+          {/* Stays mounted so a scan in progress survives a look at another tab. */}
+          <div className={tab === 'scan' ? '-mx-2 flex min-h-[420px] flex-1 flex-col' : 'hidden'}>
+            <CaptureFlow
+              active={tab === 'scan'}
+              sharedFile={sharedFile}
+              onScanCreated={upsertScan}
+              onScanUpdated={upsertScan}
+              onNeedProfile={() => changeTab('details')}
+            />
           </div>
-        </div>
-        <button
-          className="grid size-10 place-items-center rounded-full border border-border bg-surface-raised text-text-muted transition-colors hover:border-border-strong hover:text-accent"
-          onClick={settings.openSettings}
-          aria-label="OCR settings"
-          title="OCR settings"
-        >
-          <Gear size={20} />
-        </button>
-      </header>
+          {tab === 'scans' && (
+            <ScansLibrary
+              scans={scans}
+              state={listState}
+              onRetry={loadScans}
+              onSelect={(s) => setOpenId(s.id)}
+              onNewScan={() => changeTab('scan')}
+            />
+          )}
+          {tab === 'details' && <ProfilePage onLogout={onLogout} />}
+        </main>
 
-      <main className="flex flex-1 flex-col px-5 pt-2 [padding-bottom:calc(84px+env(safe-area-inset-bottom))]">
-        {/* Home stays mounted so an in-progress capture and the camera
-            stream survive a detour to another tab. */}
-        <div className={tab === 'home' ? 'flex flex-1 flex-col' : 'hidden'}>
-          <CaptureFlow
-            onScanCreated={upsertScan}
-            onScanUpdated={upsertScan}
-            onNeedProfile={() => changeTab('profile')}
+        <TabBar tab={tab} onTabChange={changeTab} />
+
+        {openScan && (
+          <ScanDetailDialog
+            key={openScan.id}
+            scan={openScan}
+            onRename={renameScan}
+            onDelete={deleteScan}
+            onClose={() => setOpenId(null)}
+            onInspect={() => setInspecting(true)}
           />
-        </div>
-
-        {tab !== 'home' && (
-          <motion.div
-            key={tab}
-            className="flex flex-1 flex-col"
-            initial={{ opacity: 0, x: tabDir >= 0 ? 22 : -22 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={tabTransition}
-          >
-            {tab === 'scans' && (
-              <ScansLibrary
-                scans={scans}
-                filtered={filteredScans}
-                search={historySearch}
-                onSearch={setHistorySearch}
-                status={historyStatus}
-                onStatus={setHistoryStatus}
-                type={historyType}
-                onType={setHistoryType}
-                onSelect={(s) => setScanDetail(s)}
-                onDelete={deleteScan}
-                onNewScan={() => changeTab('home')}
-              />
-            )}
-
-            {tab === 'history' && (
-              <HistoryList
-                scans={scans}
-                filtered={filteredScans}
-                onSelect={(s) => setScanDetail(s)}
-                onNewScan={() => changeTab('home')}
-              />
-            )}
-
-            {tab === 'profile' && <ProfilePage showToast={toast} onLogout={onLogout} />}
-          </motion.div>
         )}
-      </main>
-
-      {scanDetail && (
-        <ScanDetailDialog
-          scan={scanDetail}
-          nameDraft={nameDraft}
-          onNameDraft={setNameDraft}
-          onRename={renameScan}
-          onDelete={deleteScan}
-          onDownloadImage={downloadImage}
-          onClose={() => setScanDetail(null)}
-          onInspect={
-            scanDetail.filled_image ? () => setDetailInspect(scanDetail) : undefined
-          }
-        />
-      )}
-
-      {detailInspect && detailInspect.filled_image && (
-        <FullscreenImageViewer
-          open
-          onClose={() => setDetailInspect(null)}
-          originalSrc={detailInspect.preview_image}
-          originalAlt="Original scan"
-          filledSrc={detailInspect.filled_image}
-          filledAlt="Filled form"
-          title={detailInspect.name}
-          subtitle="Inspect the scan and filled result in full screen"
-        />
-      )}
-
-      {settings.open && (
-        <EngineSettingsDialog
-          serverUrl={settings.serverUrlInput}
-          onServerUrl={settings.setServerUrlInput}
-          serverKey={settings.serverKeyInput}
-          onServerKey={settings.setServerKeyInput}
-          llm={settings.llm}
-          onLlm={settings.setLlm}
-          modelOptions={settings.modelOptions}
-          modelsLoading={settings.modelsLoading}
-          modelsError={settings.modelsError}
-          onLoadModels={settings.loadModels}
-          ocrTesting={settings.ocrTesting}
-          ocrTestOk={settings.ocrTestOk}
-          ocrTestMsg={settings.ocrTestMsg}
-          onTestOcr={settings.testOcr}
-          llmTesting={settings.llmTesting}
-          llmTestOk={settings.llmTestOk}
-          llmTestMsg={settings.llmTestMsg}
-          onTestLlm={settings.testLlm}
-          engineLabel={settings.engine === 'server' ? 'Unlimited-OCR server' : 'On-device (Tesseract)'}
-          onClose={settings.close}
-          onSave={settings.saveSettings}
-        />
-      )}
-
-      <TabBar tab={tab} onTabChange={changeTab} />
-    </div>
+        {openScan && inspecting && (
+          <FullscreenImageViewer
+            onClose={() => setInspecting(false)}
+            originalSrc={openScan.preview_image}
+            filledSrc={openScan.filled_image}
+          />
+        )}
+        {settings.open && <EngineSettingsDialog settings={settings} />}
+      </div>
     </MotionConfig>
   )
 }

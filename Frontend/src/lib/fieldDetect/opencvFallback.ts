@@ -1,7 +1,7 @@
 /* ============================================================
    Tier 2 — On-device OpenCV.js field detection (WASM, no backend)
 
-   Pass A: Hough line transform → blank text-line candidates
+   Pass A: horizontal-rule extraction → blank text-line candidates
    Pass B: contours + Hough circles → checkbox / radio candidates
    Pass C: reading-order-aware label pairing against the existing
            Tesseract.js OCR word layout + radio grouping
@@ -35,7 +35,8 @@ async function tesseractWords(dataUrl: string): Promise<OcrWord[]> {
       for (const line of paragraph.lines) {
         for (const word of line.words) {
           const t = word.text.trim()
-          if (!t || word.confidence < 40) continue
+          // Boxes and rules read as "[]", "|" or "_"; those aren't label text.
+          if (word.confidence < 40 || !/[\p{L}\p{N}]/u.test(t)) continue
           words.push({
             text: t,
             x0: word.bbox.x0,
@@ -86,36 +87,50 @@ interface LineSeg {
   y2: number
 }
 
-function houghLineSegments(cv: Cv, bin: any, pageW: number): LineSeg[] {
-  const lines = new cv.Mat()
+/**
+ * Long horizontal strokes, found by keeping only ink that survives an opening
+ * with a wide flat kernel. Text never does; ruled lines, and the borders of
+ * boxed fields, always do.
+ */
+function ruleSegments(cv: Cv, bin: any, pageW: number, maxThickness: number): LineSeg[] {
+  const mask = new cv.Mat()
+  const contours = new cv.MatVector()
+  const hierarchy = new cv.Mat()
+  // Thickening first lets a slightly tilted line pass a one-pixel-high kernel.
+  const thicken = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(1, 3))
+  const flat = cv.getStructuringElement(
+    cv.MORPH_RECT,
+    new cv.Size(Math.max(30, Math.round(pageW * 0.035)), 1)
+  )
+  const join = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 3))
   try {
-    cv.HoughLinesP(
-      bin,
-      lines,
-      1,
-      Math.PI / 180,
-      80,
-      Math.max(40, pageW * 0.03), // spec: ≥3% page width to skip noise
-      6
-    )
+    cv.dilate(bin, mask, thicken)
+    cv.morphologyEx(mask, mask, cv.MORPH_OPEN, flat)
+    cv.dilate(mask, mask, join)
+    cv.findContours(mask, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
     const segs: LineSeg[] = []
-    for (let i = 0; i < lines.rows; i++) {
-      const x1 = lines.data32S[i * 4]
-      const y1 = lines.data32S[i * 4 + 1]
-      const x2 = lines.data32S[i * 4 + 2]
-      const y2 = lines.data32S[i * 4 + 3]
-      const angle = Math.abs((Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI)
-      if (angle > 5 && angle < 175) continue // near-horizontal only (±5°)
-      segs.push({ x1: Math.min(x1, x2), y1, x2: Math.max(x1, x2), y2 })
+    for (let i = 0; i < contours.size(); i++) {
+      const c = contours.get(i)
+      const b = cv.boundingRect(c)
+      c.delete()
+      if (b.height > maxThickness) continue
+      const y = Math.round(b.y + b.height / 2)
+      segs.push({ x1: b.x, y1: y, x2: b.x + b.width, y2: y })
     }
     return segs
   } finally {
-    lines.delete()
+    mask.delete()
+    contours.delete()
+    hierarchy.delete()
+    thicken.delete()
+    flat.delete()
+    join.delete()
   }
 }
 
-/** Merge collinear segments on the same row (dashed/segmented blanks). */
-export function mergeRowSegments(segs: LineSeg[], rowTol = 5, gap = 70): LineSeg[] {
+/** Merge pieces of one broken rule. The gap stays small so that two fields
+ *  side by side are not joined into one. */
+export function mergeRowSegments(segs: LineSeg[], rowTol = 5, gap = 14): LineSeg[] {
   const sorted = [...segs].sort((a, b) => a.y1 - b.y1 || a.x1 - b.x1)
   const rows: LineSeg[][] = []
   for (const s of sorted) {
@@ -127,10 +142,9 @@ export function mergeRowSegments(segs: LineSeg[], rowTol = 5, gap = 70): LineSeg
   for (const row of rows) {
     row.sort((a, b) => a.x1 - b.x1)
     let current = { ...row[0] }
-    for (let i = 1; i < row.length; i++) {
-      const next = row[i]
+    for (const next of row.slice(1)) {
       if (next.x1 - current.x2 <= gap) {
-        current = { ...current, x2: Math.max(current.x2, next.x2) }
+        current.x2 = Math.max(current.x2, next.x2)
       } else {
         merged.push(current)
         current = { ...next }
@@ -239,29 +253,25 @@ function horizontalOverlapRatio(ax0: number, ax1: number, bx0: number, bx1: numb
   return Math.max(0, ov) / denom
 }
 
-/** Extend an anchor word into a full label using its row neighbours. */
-function buildLabel(anchor: OcrWord, all: OcrWord[], towardX: number): { label: string; conf: number } {
-  const rowWords = all.filter(
-    (w) =>
-      w !== anchor &&
-      verticalOverlapRatio(w.y0, w.y1, anchor.y0, anchor.y1) > 0.55 &&
-      Math.abs(w.y1 - anchor.y1) < anchor.y1 - anchor.y0
-  )
-  const members = [anchor, ...rowWords]
-    .filter((w) => {
-      // keep words between the anchor and the field on the relevant side
-      const midAnchor = (anchor.x0 + anchor.x1) / 2
-      const mid = (w.x0 + w.x1) / 2
-      return towardX >= midAnchor ? mid >= Math.min(midAnchor, towardX) - 8 : mid <= Math.max(midAnchor, towardX) + 8
-    })
+/** Grow an anchor word into the whole phrase it belongs to, stepping to
+ *  neighbours on its row for as long as the gaps look like word spacing. */
+function buildLabel(anchor: OcrWord, all: OcrWord[]): { label: string; conf: number } {
+  const row = all
+    .filter((w) => verticalOverlapRatio(w.y0, w.y1, anchor.y0, anchor.y1) > 0.5)
     .sort((a, b) => a.x0 - b.x0)
+  const maxGap = (anchor.y1 - anchor.y0) * 1.2
+  let from = row.indexOf(anchor)
+  let to = from
+  while (from > 0 && row[from].x0 - row[from - 1].x1 <= maxGap) from -= 1
+  while (to < row.length - 1 && row[to + 1].x0 - row[to].x1 <= maxGap) to += 1
+  const members = row.slice(from, to + 1)
   const label = members
     .map((w) => w.text)
     .join(' ')
-    .replace(/[:：]\s*$/, '')
+    .replace(/^[^\p{L}\p{N}(]+|[^\p{L}\p{N})]+$/gu, '')
     .slice(0, 60)
     .trim()
-  const conf = members.reduce((s, w) => s + w.confidence, 0) / Math.max(1, members.length)
+  const conf = members.reduce((sum, w) => sum + w.confidence, 0) / members.length
   return { label, conf }
 }
 
@@ -283,7 +293,7 @@ function pairMarkLabel(mark: BoundingBox, words: OcrWord[]): PairResult | null {
     .sort((a, b) => a.x0 - b.x0)
   if (rightWords.length > 0 && rightWords[0].x0 - (mark.x + mark.width) < mh * 2.2) {
     const anchor = rightWords[0]
-    const p = buildLabel(anchor, words, mark.x)
+    const p = buildLabel(anchor, words)
     return { label: p.label, ocrConfidence: p.conf, proximity: 0.95, priorityHit: true }
   }
 
@@ -293,7 +303,7 @@ function pairMarkLabel(mark: BoundingBox, words: OcrWord[]): PairResult | null {
     .sort((a, b) => mark.y - a.y1 - (mark.y - b.y1))
   if (aboveWords.length > 0 && mark.y - aboveWords[0].y1 < mh * 3.2) {
     const anchor = aboveWords[0]
-    const p = buildLabel(anchor, words, cx)
+    const p = buildLabel(anchor, words)
     return { label: p.label, ocrConfidence: p.conf, proximity: 0.75, priorityHit: false }
   }
 
@@ -303,96 +313,90 @@ function pairMarkLabel(mark: BoundingBox, words: OcrWord[]): PairResult | null {
     .sort((a, b) => b.x1 - a.x1)
   if (leftWords.length > 0 && mark.x - leftWords[0].x1 < mh * 2.2) {
     const anchor = leftWords[0]
-    const p = buildLabel(anchor, words, mark.x + mark.width)
+    const p = buildLabel(anchor, words)
     return { label: p.label, ocrConfidence: p.conf, proximity: 0.7, priorityHit: false }
   }
 
   return null
 }
 
-function pairTextLineLabel(box: BoundingBox, words: OcrWord[]): PairResult | null {
-  const bh = box.height
-  const cx = box.x + box.width / 2
+/**
+ * Label for a blank line: the phrase before it on the same row, else the
+ * nearest one above, else one printed under the line ("Signature", "Date").
+ * A phrase on the far side of another rule belongs to that rule.
+ */
+function pairTextLineLabel(
+  box: BoundingBox,
+  words: OcrWord[],
+  rules: LineSeg[],
+  textH: number
+): PairResult | null {
+  const bottom = box.y + box.height
+  const right = box.x + box.width
 
-  const aboveWords = words
-    .filter((w) => w.y1 <= box.y + bh * 0.5)
-    .filter((w) => horizontalOverlapRatio(w.x0, w.x1, box.x, box.x + box.width) > 0.2)
-    .sort((a, b) => box.y - a.y1 - (box.y - b.y1))
-  if (aboveWords.length > 0 && box.y - aboveWords[0].y1 < bh * 3.5) {
-    const anchor = aboveWords[0]
-    const p = buildLabel(anchor, words, cx)
-    return { label: p.label, ocrConfidence: p.conf, proximity: 0.9, priorityHit: true }
-  }
-
-  const leftWords = words
-    .filter((w) => w.x1 <= box.x + 4)
-    .filter(
-      (w) =>
-        verticalOverlapRatio(w.y0, w.y1, box.y - bh * 0.4, box.y + box.height + bh * 0.4) > 0.45
+  const left = words
+    .filter((w) => w.x1 <= box.x + textH * 0.5)
+    .filter((w) => verticalOverlapRatio(w.y0, w.y1, box.y, bottom + textH * 0.3) > 0.45)
+    .sort((a, b) => b.x1 - a.x1)[0]
+  if (left && box.x - left.x1 < textH * 14) {
+    // Another blank between the phrase and this one already owns it.
+    const taken = rules.some(
+      (r) => r.x1 > left.x1 - textH && r.x2 <= box.x && Math.abs(r.y1 - bottom) < textH
     )
-    .sort((a, b) => b.x1 - a.x1)
-  if (leftWords.length > 0 && box.x - leftWords[0].x1 < bh * 14) {
-    const anchor = leftWords[0]
-    const p = buildLabel(anchor, words, box.x + box.width)
-    return { label: p.label, ocrConfidence: p.conf, proximity: 0.75, priorityHit: false }
+    if (!taken) {
+      const p = buildLabel(left, words)
+      return { label: p.label, ocrConfidence: p.conf, proximity: 0.9, priorityHit: true }
+    }
   }
 
+  const crossesRule = (y0: number, y1: number) =>
+    rules.some(
+      (r) => r.y1 > y0 && r.y1 < y1 && horizontalOverlapRatio(r.x1, r.x2, box.x, right) > 0.3
+    )
+  const inColumn = words.filter((w) => {
+    const mid = (w.x0 + w.x1) / 2
+    return mid >= box.x - textH && mid <= right
+  })
+
+  const above = inColumn.filter(
+    (w) => w.y1 <= box.y + textH * 0.6 && box.y - w.y1 < textH * 3.5 && !crossesRule(w.y1, box.y)
+  )
+  if (above.length > 0) {
+    const nearest = Math.max(...above.map((w) => w.y1))
+    const anchor = above
+      .filter((w) => nearest - w.y1 < textH * 0.6)
+      .sort((a, b) => a.x0 - b.x0)[0]
+    const p = buildLabel(anchor, words)
+    return { label: p.label, ocrConfidence: p.conf, proximity: 0.85, priorityHit: true }
+  }
+
+  const below = inColumn
+    .filter((w) => w.y0 >= bottom && w.y0 - bottom < textH * 1.2)
+    .sort((a, b) => a.x0 - b.x0)[0]
+  if (below) {
+    const p = buildLabel(below, words)
+    return { label: p.label, ocrConfidence: p.conf, proximity: 0.6, priorityHit: false }
+  }
   return null
 }
 
-/* ── Row snapping: tighten text candidates against the OCR layout ──── */
-
 /**
- * Pass-A candidates are "underline − estimated height" boxes. Refine each
- * one against the actual words on its row: adopt the row's true top/bottom
- * and pull the horizontal edges inside the gap between neighbouring words.
- * Only ever shrinks/corrects within the original candidate's footprint.
+ * The writable part of a ruled line. Returns null when print already sits on
+ * it: an underlined heading, a table row with text, or an answered field.
  */
-function snapTextToRow(
-  bbox: BoundingBox,
-  words: OcrWord[]
-): { bbox: BoundingBox; snapped: boolean } {
-  const cy = bbox.y + bbox.height / 2
-
-  const rowWords = words.filter((w) => {
-    const wcy = (w.y0 + w.y1) / 2
-    return Math.abs(wcy - cy) < bbox.height * 0.9
-  })
-  if (rowWords.length === 0) return { bbox, snapped: false }
-
-  const rowTop = Math.min(...rowWords.map((w) => w.y0))
-  const rowBottom = Math.max(...rowWords.map((w) => w.y1))
-
-  let x1 = bbox.x
-  let x2 = bbox.x + bbox.width
-
-  const maxSpan = bbox.width
-  const leftNeighbors = rowWords.filter((w) => w.x1 <= bbox.x + 4)
-  if (leftNeighbors.length > 0) {
-    const labelEnd = Math.max(...leftNeighbors.map((w) => w.x1))
-    x1 = Math.min(bbox.x + maxSpan * 0.6, Math.max(bbox.x, labelEnd + 2))
-  }
-  const rightNeighbors = rowWords.filter(
-    (w) => w.x0 >= bbox.x + bbox.width - 4 && w.x0 < bbox.x + maxSpan * 2.5
+function writableBox(box: BoundingBox, words: OcrWord[]): BoundingBox | null {
+  const right = box.x + box.width
+  const onLine = words.filter(
+    (w) =>
+      verticalOverlapRatio(w.y0, w.y1, box.y, box.y + box.height) > 0.5 &&
+      w.x1 > box.x + 4 &&
+      w.x0 < right - 4
   )
-  if (rightNeighbors.length > 0) {
-    const nextStart = Math.min(...rightNeighbors.map((w) => w.x0))
-    x2 = Math.max(bbox.x + maxSpan * 0.4, Math.min(bbox.x + bbox.width, nextStart - 2))
-  }
-  if (x2 - x1 < 14) {
-    x1 = bbox.x
-    x2 = bbox.x + bbox.width
-  }
-
-  return {
-    bbox: {
-      x: x1,
-      y: rowTop - 2,
-      width: Math.max(14, x2 - x1),
-      height: Math.max(10, rowBottom - rowTop + 4),
-    },
-    snapped: true,
-  }
+  if (onLine.length === 0) return box
+  // A rule that also runs under its own label: write after the label.
+  const start = Math.max(...onLine.map((w) => w.x1)) + box.height * 0.3
+  if (start > box.x + box.width * 0.5) return null
+  return { ...box, x: start, width: right - start }
 }
 
 /* ── Radio grouping ────────────────────────────────────────────────── */
@@ -483,12 +487,20 @@ export async function detectFieldsViaOpenCV(
 
     /* ---- Pass A + B ---- */
     onStage?.('Analyzing page shapes…')
-    const segs = mergeRowSegments(houghLineSegments(cv, binLines, W)).filter(
-      (s) => s.x2 - s.x1 < W * 0.85 && s.y1 < H - 8 && s.y1 > 8
+    const segs = mergeRowSegments(ruleSegments(cv, binLines, W, estTextH)).filter(
+      (s) => s.x2 - s.x1 < W * 0.92 && s.y1 < H - 8 && s.y1 > 8
     )
-    const textCandidates: Array<{ bbox: BoundingBox }> = segs.map((s) => ({
-      bbox: clampBox({ x: s.x1, y: s.y1 - estTextH, width: s.x2 - s.x1, height: estTextH }, W, H),
-    }))
+    // Handwriting-sized room above the rule, clear of the rule itself.
+    const boxH = Math.round(estTextH * 1.4)
+    const textCandidates: Array<{ bbox: BoundingBox }> = segs.flatMap((s) => {
+      const full = clampBox(
+        { x: s.x1, y: s.y1 - 3 - boxH, width: s.x2 - s.x1, height: boxH },
+        W,
+        H
+      )
+      const bbox = writableBox(full, words)
+      return bbox ? [{ bbox }] : []
+    })
 
     /* ---- Pass B: marks ---- */
     const minSide = Math.max(9, Math.round(estTextH * 0.5))
@@ -542,22 +554,28 @@ export async function detectFieldsViaOpenCV(
     const lowConfidence: string[] = []
 
     for (const t of filteredText) {
-      const { bbox: snappedBbox, snapped } = snapTextToRow(t.bbox, words)
-      const pair = pairTextLineLabel(snappedBbox, words)
-      let confidence = 0.45 + (pair ? 0.25 : 0) + (pair?.priorityHit ? 0.1 : 0)
-      if (!pair || !pair.label) confidence *= 0.5
+      const pair = pairTextLineLabel(t.bbox, words, segs, estTextH)
+      const label = pair?.label ?? ''
+      let confidence = 0.5 + (pair ? 0.25 : 0) + (pair?.priorityHit ? 0.1 : 0)
+      if (!label) confidence *= 0.5
       fields.push({
         id: `field_${index++}`,
-        label: pair?.label ?? '',
-        fieldType: /\b(date|dob|birth|expir)\b/i.test(pair?.label ?? '') ? 'date' : 'text_line',
-        bbox: toSourceBox(snappedBbox),
-        confidence: Math.min(0.9, confidence + (snapped ? 0.05 : 0)),
+        label,
+        fieldType: /\b(signature|signed|sign here)\b/i.test(label)
+          ? 'signature'
+          : /\b(date|dob|expir\w*)\b/i.test(label)
+            ? 'date'
+            : 'text_line',
+        bbox: toSourceBox(t.bbox),
+        confidence,
         source: 'cv',
       })
     }
 
     for (const m of marks) {
       const pair = pairMarkLabel(m.bbox, words)
+      // Round shapes with nothing beside them are nearly always letters or logos.
+      if (m.kind === 'radio' && !pair?.label) continue
       let confidence =
         m.shapeScore * 0.4 +
         (pair ? 0.3 : 0) +
@@ -574,6 +592,10 @@ export async function detectFieldsViaOpenCV(
       }
       fields.push(field)
     }
+
+    // Top to bottom, then left to right, so the lists follow the page.
+    const rowOf = (f: DetectedField) => Math.round((f.bbox.y + f.bbox.height) / (boxH / scale))
+    fields.sort((a, b) => rowOf(a) - rowOf(b) || a.bbox.x - b.bbox.x)
 
     groupRadios(fields.filter((f) => f.fieldType === 'radio'))
 

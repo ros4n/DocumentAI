@@ -1,12 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-/* ============================================================
-   SNAPPY DESIGN TOKENS — "Paper & Ink"
-   Warm paper neutrals · deep scanner-teal accent
-   Display: Space Grotesk · Body: IBM Plex Sans · Mono: IBM Plex Mono
-   ============================================================ */
-
 @theme inline {
   /* shadcn-style roles (kept for existing ui/* components) */
   --color-background: var(--bg);
@@ -46,7 +40,6 @@
 
   --font-display: var(--display);
   --font-sans: var(--sans);
-  --font-mono: var(--mono);
 
   --radius-xs: 6px;
   --radius-sm: 8px;
@@ -68,125 +61,83 @@
   --dur-slow: 320ms;
 }
 
-.wm-dialog {
-  top: auto !important;
-  bottom: 0 !important;
-  left: 50% !important;
-  translate: -50% 0 !important;
-  width: 100% !important;
-  max-width: 430px !important;
+/* Sheets. `.sheet` slides up from the bottom; `.sheet-full` covers the
+   screen for tasks that need the whole canvas. Header and actions stay put,
+   only `.sheet-body` scrolls. */
+.sheet {
+  position: fixed;
+  z-index: 50;
+  bottom: 0;
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 430px;
   max-height: 92dvh;
-  border-radius: var(--radius-xl) var(--radius-xl) 0 0 !important;
-  border-color: var(--border) !important;
-  background: var(--surface) !important;
-  box-shadow:
-    0 -1px 0 rgba(28, 25, 23, 0.05),
-    0 -8px 40px rgba(28, 25, 23, 0.10),
-    0 24px 60px rgba(28, 25, 23, 0.16) !important;
+  overflow: hidden;
+  border-radius: 24px 24px 0 0;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+}
+
+.sheet[data-state='open'] {
+  animation: sheet-in var(--dur-slow) var(--ease-sheet);
+}
+
+.sheet-full {
+  height: 100dvh;
+  max-height: none;
+  border-radius: 0;
+  padding-top: env(safe-area-inset-top);
+}
+
+.sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding-bottom: calc(1.5rem + env(safe-area-inset-bottom)) !important;
+  padding: 4px 20px 20px;
 }
 
-.wm-dialog::before {
-  content: '';
-  display: block;
-  width: 40px;
-  height: 5px;
-  margin: -4px auto 8px;
-  border-radius: 999px;
-  background: rgba(28, 25, 23, 0.14);
+.sheet-actions {
+  display: flex;
   flex-shrink: 0;
+  gap: 8px;
+  padding: 12px 20px calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
 }
 
-.wm-dialog[data-state='open'] {
-  animation: wm-sheet-in var(--dur-slow) var(--ease-sheet);
-}
-
-.wm-dialog[data-state='closed'] {
-  animation: wm-sheet-out var(--dur-fast) ease-in forwards;
-}
-
-@keyframes wm-sheet-in {
+@keyframes sheet-in {
   from {
-    transform: translateY(100%);
-  }
-  to {
-    transform: translateY(0);
-  }
-}
-
-@keyframes wm-sheet-out {
-  from {
-    transform: translateY(0);
-  }
-  to {
     transform: translateY(100%);
   }
 }
 
 @media (min-width: 640px) {
-  .wm-dialog {
-    top: 50% !important;
-    bottom: auto !important;
-    translate: -50% -50% !important;
-    width: calc(100% - 32px) !important;
-    max-width: 460px !important;
+  .sheet {
+    top: 50%;
+    bottom: auto;
+    translate: -50% -50%;
+    max-width: 480px;
     max-height: 85dvh;
-    border-radius: var(--radius-lg) !important;
-    padding-bottom: 1.5rem !important;
-    box-shadow:
-      0 1px 0 rgba(28, 25, 23, 0.04),
-      0 24px 60px rgba(28, 25, 23, 0.18) !important;
+    border-radius: 24px;
   }
 
-  .wm-dialog::before {
-    display: none;
+  .sheet-full {
+    height: min(85dvh, 900px);
+    max-width: 560px;
   }
 
-  .wm-dialog[data-state='open'] {
-    animation: wm-zoom-in var(--dur-slow) var(--ease-spring);
-  }
-
-  .wm-dialog[data-state='closed'] {
-    animation: wm-zoom-out 140ms ease-in forwards;
+  .sheet[data-state='open'] {
+    animation: sheet-fade var(--dur-med) var(--ease-out-soft);
   }
 }
 
-@keyframes wm-zoom-in {
+@keyframes sheet-fade {
   from {
-    transform: scale(0.92) translateY(8px);
+    transform: translateY(12px);
     opacity: 0;
   }
-  to {
-    transform: scale(1) translateY(0);
-    opacity: 1;
-  }
-}
-
-@keyframes wm-zoom-out {
-  from {
-    transform: scale(1);
-    opacity: 1;
-  }
-  to {
-    transform: scale(0.95);
-    opacity: 0;
-  }
-}
-
-.wm-dialog-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.wm-dialog-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding-top: 4px;
 }

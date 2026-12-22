@@ -17,7 +17,7 @@ interface ViewState {
 }
 
 const zoomBtn =
-  'grid size-[30px] place-items-center rounded-full border border-border-strong bg-surface-raised text-text shadow-sm disabled:opacity-40'
+  'grid size-11 place-items-center rounded-full border border-border-strong bg-surface-raised text-text disabled:opacity-40'
 
 export function ZoomableImage({ src, alt = '', className = '', onClick }: ZoomableImageProps) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -30,11 +30,21 @@ export function ZoomableImage({ src, alt = '', className = '', onClick }: Zoomab
 
   const pointersRef = useRef(new Map<number, { x: number; y: number }>())
   const pinchRef = useRef<{ dist0: number; scale0: number } | null>(null)
-  const dragRef = useRef<{ x: number; y: number } | null>(null)
+
+  /** Centre the image while it fits, otherwise keep it covering the frame. */
+  const bound = (offset: number, size: number, frame: number) =>
+    size <= frame ? (frame - size) / 2 : Math.min(0, Math.max(frame - size, offset))
 
   const apply = (next: ViewState) => {
-    viewRef.current = next
-    setView(next)
+    const { w, h } = containerSize()
+    const total = fitRef.current * next.scale
+    const bounded = {
+      scale: next.scale,
+      x: bound(next.x, natural.w * total, w),
+      y: bound(next.y, natural.h * total, h),
+    }
+    viewRef.current = bounded
+    setView(bounded)
   }
 
   const clampScale = (s: number) => Math.min(8, Math.max(1, s))
@@ -54,8 +64,7 @@ export function ZoomableImage({ src, alt = '', className = '', onClick }: Zoomab
       const fs = Math.min(cw / natural.w, ch / natural.h)
       fitRef.current = fs
       setFitScale(fs)
-      const v = viewRef.current
-      if (v.scale <= 1.0001) apply({ scale: 1, x: 0, y: 0 })
+      apply(viewRef.current)
     }
     const ro = new ResizeObserver(resize)
     ro.observe(el)
@@ -95,21 +104,20 @@ export function ZoomableImage({ src, alt = '', className = '', onClick }: Zoomab
     if (el) el.setPointerCapture(e.pointerId)
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (pointersRef.current.size === 2) {
-      dragRef.current = null
       const pts = [...pointersRef.current.values()]
       pinchRef.current = {
         dist0: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y),
         scale0: viewRef.current.scale,
       }
     } else if (viewRef.current.scale > 1.0001) {
-      dragRef.current = { x: viewRef.current.x, y: viewRef.current.y }
       setDragging(true)
     }
   }
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const pts = pointersRef.current
-    if (!pts.has(e.pointerId)) return
+    const prev = pts.get(e.pointerId)
+    if (!prev) return
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY })
 
     if (pinchRef.current && pts.size === 2) {
@@ -130,12 +138,9 @@ export function ZoomableImage({ src, alt = '', className = '', onClick }: Zoomab
       return
     }
 
-    if (dragRef.current) {
-      const p0 = pts.get(e.pointerId)
-      if (!p0) return
-      const dx = e.clientX - p0.x
-      const dy = e.clientY - p0.y
-      apply({ scale: viewRef.current.scale, x: dragRef.current.x + dx, y: dragRef.current.y + dy })
+    const v = viewRef.current
+    if (pts.size === 1 && v.scale > 1.0001) {
+      apply({ scale: v.scale, x: v.x + e.clientX - prev.x, y: v.y + e.clientY - prev.y })
     }
   }
 
@@ -143,7 +148,6 @@ export function ZoomableImage({ src, alt = '', className = '', onClick }: Zoomab
     pointersRef.current.delete(e.pointerId)
     if (pointersRef.current.size < 2) pinchRef.current = null
     if (pointersRef.current.size === 0) {
-      dragRef.current = null
       setDragging(false)
     }
   }
@@ -164,7 +168,7 @@ export function ZoomableImage({ src, alt = '', className = '', onClick }: Zoomab
     <div
       ref={containerRef}
       className={cn(
-        'relative h-[min(55dvh,520px)] touch-none select-none overflow-hidden rounded-xl border border-border bg-surface-sunken',
+        'relative touch-none select-none overflow-hidden rounded-2xl bg-surface-sunken',
         view.scale > 1 ? 'cursor-grab' : onClick ? 'cursor-zoom-in' : 'cursor-grab',
         dragging && 'cursor-grabbing',
         className
@@ -205,7 +209,7 @@ export function ZoomableImage({ src, alt = '', className = '', onClick }: Zoomab
           }}
           aria-label="Zoom in"
         >
-          <Plus size={14} />
+          <Plus size={18} />
         </button>
         <button
           className={zoomBtn}
@@ -215,7 +219,7 @@ export function ZoomableImage({ src, alt = '', className = '', onClick }: Zoomab
           }}
           aria-label="Zoom out"
         >
-          <Minus size={14} />
+          <Minus size={18} />
         </button>
         <button
           className={zoomBtn}
@@ -226,7 +230,7 @@ export function ZoomableImage({ src, alt = '', className = '', onClick }: Zoomab
           disabled={view.scale <= 1.0001}
           aria-label="Reset zoom"
         >
-          <ArrowCounterClockwise size={14} />
+          <ArrowCounterClockwise size={18} />
         </button>
       </div>
     </div>

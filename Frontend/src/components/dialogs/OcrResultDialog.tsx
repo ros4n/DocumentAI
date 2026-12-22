@@ -1,43 +1,39 @@
 import { Button } from '../ui/button'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog'
-import { StatusPill, DialogActions } from './_shared'
+import Sheet from '../ui/sheet'
+import { copyText, saveText } from '../../lib/exportFile'
 import type { OcrResult } from '../../lib/ocr'
 
-interface OcrResultDialogProps {
-  result: OcrResult
-  onClose: () => void
-  onCopy: () => void
-  onDownload: () => void
+const ENGINE: Record<OcrResult['engine'], string> = {
+  backend: 'Read on the Snappy server',
+  server: 'Read on your own server',
+  'on-device': 'Read on this phone',
 }
 
-export default function OcrResultDialog({ result, onClose, onCopy, onDownload }: OcrResultDialogProps) {
-  const pages = result.pages > 1 ? ` · ${result.pages} pages` : ''
-  const badge =
-    result.engine === 'backend' ? (
-      <StatusPill tone="ok">Snappy API{pages}</StatusPill>
-    ) : result.engine === 'server' ? (
-      <StatusPill tone="ok">OCR server{pages}</StatusPill>
-    ) : result.serverError ? (
-      <StatusPill tone="warn">Remote OCR failed, used on-device</StatusPill>
-    ) : (
-      <StatusPill>On-device (Tesseract){pages}</StatusPill>
-    )
-
+export default function OcrResultDialog({ result, onClose }: { result: OcrResult; onClose: () => void }) {
+  const where = ENGINE[result.engine] + (result.serverError ? ' because the server was unreachable' : '')
   return (
-    <Dialog open onOpenChange={(o) => { if (!o) onClose() }}>
-      <DialogContent className="wm-dialog">
-        <DialogHeader className="text-left">
-          <DialogTitle>Extracted text</DialogTitle>
-          <div className="pt-1">{badge}</div>
-        </DialogHeader>
-        <pre className="max-h-[42vh] overflow-auto whitespace-pre-wrap rounded-xl border border-border bg-surface-sunken p-3 font-mono text-[13px] leading-relaxed text-text">
-          {result.text || 'No text found'}
-        </pre>
-        <DialogActions>
-          <Button variant="secondary" onClick={onCopy}>Copy</Button>
-          <Button onClick={onDownload}>Download .txt</Button>
-        </DialogActions>
-      </DialogContent>
-    </Dialog>
+    <Sheet
+      title="Text"
+      detail={result.pages > 1 ? `${where}, ${result.pages} pages` : where}
+      onClose={onClose}
+      actions={
+        result.text ? (
+          <>
+            <Button variant="outline" className="flex-1" onClick={() => saveText(result.text, 'snappy-text')}>
+              Save as file
+            </Button>
+            <Button className="flex-1" onClick={() => copyText(result.text)}>Copy</Button>
+          </>
+        ) : undefined
+      }
+    >
+      {result.text ? (
+        <p className="select-text whitespace-pre-wrap break-words text-[15px] leading-relaxed">{result.text}</p>
+      ) : (
+        <p className="py-6 text-[15px] text-text-muted">
+          No text found. Try a sharper photo with the page filling the frame.
+        </p>
+      )}
+    </Sheet>
   )
 }

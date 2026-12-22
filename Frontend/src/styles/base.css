@@ -26,7 +26,7 @@ body {
   position: relative;
   width: 100%;
   max-width: 430px;
-  min-height: 100dvh;
+  height: 100dvh;
   background: var(--bg);
   overflow-x: hidden;
   overflow-y: auto;
@@ -40,7 +40,7 @@ body {
   }
 
   .app-shell {
-    min-height: calc(100dvh - 48px);
+    height: min(calc(100dvh - 48px), 940px);
     border: 1px solid var(--border);
     border-radius: 32px;
     box-shadow: var(--shadow-lg);
@@ -53,10 +53,56 @@ body {
 }
 
 button,
-.chip,
 input,
 select {
   -webkit-tap-highlight-color: transparent;
+}
+
+button {
+  touch-action: manipulation;
+}
+
+/* Text field. 16px text: smaller sizes make mobile browsers zoom on focus. */
+.field {
+  width: 100%;
+  min-width: 0;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 16px;
+  outline: none;
+  transition: border-color var(--dur-fast);
+}
+
+.field::placeholder {
+  color: var(--text-faint);
+}
+
+.field:focus {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.field:disabled {
+  opacity: 0.5;
+}
+
+/* Indeterminate progress line */
+@keyframes sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(350%);
+  }
+}
+
+.sweep {
+  width: 30%;
+  animation: sweep 1.3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

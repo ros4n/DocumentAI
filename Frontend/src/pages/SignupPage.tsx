@@ -4,7 +4,8 @@ import { apiRegister, saveSession } from '../lib/api'
 import { Button } from '../components/ui/button'
 import AuthLayout from '../components/auth/AuthLayout'
 import Field from '../components/auth/Field'
-import { User, Envelope, Lock, Eye, EyeSlash } from '../components/icons'
+import { Eye, EyeSlash } from '../components/icons'
+import IconButton from '../components/ui/IconButton'
 
 interface SignupPageProps {
   onLogin: () => void
@@ -17,7 +18,6 @@ export default function SignupPage({ onLogin, onSignupSuccess }: SignupPageProps
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [confirm, setConfirm] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   const [error, setError] = useState('')
@@ -28,14 +28,13 @@ export default function SignupPage({ onLogin, onSignupSuccess }: SignupPageProps
   const nameError = touched.name && !name.trim() ? 'Enter your full name' : ''
   const emailError = touched.email && !EMAIL_RE.test(email) ? 'Enter a valid email address' : ''
   const passwordError =
-    touched.password && password.length < 6 ? 'Password must be at least 6 characters' : ''
-  const confirmError = touched.confirm && confirm !== password ? 'Passwords do not match' : ''
+    touched.password && password.length < 6 ? 'Use at least 6 characters' : ''
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (!name.trim() || !email.trim() || !password || password.length < 6 || password !== confirm) {
-      setTouched({ name: true, email: true, password: true, confirm: true })
-      setError('Please fix the fields above')
+    if (!name.trim() || !EMAIL_RE.test(email) || !password || password.length < 6) {
+      setTouched({ name: true, email: true, password: true })
+      setError('')
       return
     }
     setError('')
@@ -53,87 +52,62 @@ export default function SignupPage({ onLogin, onSignupSuccess }: SignupPageProps
 
   return (
     <AuthLayout
-      title="Create account"
-      subtitle="Join Snappy in seconds"
+      title="Create an account"
+      subtitle="Keeps your scans and details on every phone you use."
       footer={
         <>
           Already have an account?{' '}
-          <button type="button" onClick={onLogin} className="font-medium text-accent hover:underline">
+          <button type="button" onClick={onLogin} className="-my-3 py-3 font-medium text-accent underline underline-offset-4">
             Log in
           </button>
         </>
       }
     >
-      <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>
+      <form className="flex flex-col gap-4" onSubmit={handleSubmit} noValidate>
         <Field
           label="Full name"
-          icon={<User size={18} />}
-          placeholder="Ada Lovelace"
           value={name}
           onChange={(e) => setName(e.target.value)}
           onBlur={() => touch('name')}
           autoComplete="name"
-          aria-invalid={!!nameError}
           error={nameError}
         />
 
         <Field
           label="Email"
           type="email"
-          icon={<Envelope size={18} />}
-          placeholder="you@example.com"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           onBlur={() => touch('email')}
           autoComplete="email"
-          aria-invalid={!!emailError}
+          inputMode="email"
+          autoCapitalize="none"
           error={emailError}
         />
 
         <Field
           label="Password"
           type={showPassword ? 'text' : 'password'}
-          icon={<Lock size={18} />}
-          placeholder="At least 6 characters"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           onBlur={() => touch('password')}
           autoComplete="new-password"
-          aria-invalid={!!passwordError}
           error={passwordError}
           trailing={
-            <button
-              type="button"
-              onClick={() => setShowPassword((v) => !v)}
-              aria-label={showPassword ? 'Hide password' : 'Show password'}
-              className="shrink-0 text-text-faint hover:text-text-muted"
-            >
-              {showPassword ? <EyeSlash size={18} /> : <Eye size={18} />}
-            </button>
+            <IconButton label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((v) => !v)}>
+              {showPassword ? <EyeSlash size={22} /> : <Eye size={22} />}
+            </IconButton>
           }
         />
 
-        <Field
-          label="Confirm password"
-          type={showPassword ? 'text' : 'password'}
-          icon={<Lock size={18} />}
-          placeholder="Re-enter your password"
-          value={confirm}
-          onChange={(e) => setConfirm(e.target.value)}
-          onBlur={() => touch('confirm')}
-          autoComplete="new-password"
-          aria-invalid={!!confirmError}
-          error={confirmError}
-        />
-
         {error && (
-          <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+          <p role="alert" className="rounded-xl bg-danger-soft px-4 py-3 text-sm text-danger">
             {error}
           </p>
         )}
 
-        <Button type="submit" className="mt-1 w-full" size="lg" loading={loading}>
-          {loading ? 'Creating account…' : 'Create account'}
+        <Button type="submit" className="mt-2 w-full" loading={loading}>
+          {loading ? 'Creating account…' : 'Create an account'}
         </Button>
       </form>
     </AuthLayout>

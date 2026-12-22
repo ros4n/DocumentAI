@@ -4,7 +4,8 @@ import { apiLogin, saveSession } from '../lib/api'
 import { Button } from '../components/ui/button'
 import AuthLayout from '../components/auth/AuthLayout'
 import Field from '../components/auth/Field'
-import { Envelope, Lock, Eye, EyeSlash } from '../components/icons'
+import { Eye, EyeSlash } from '../components/icons'
+import IconButton from '../components/ui/IconButton'
 
 interface LoginPageProps {
   onSignup: () => void
@@ -28,7 +29,7 @@ export default function LoginPage({ onSignup, onLoginSuccess }: LoginPageProps) 
     e.preventDefault()
     if (!email.trim() || !password || !EMAIL_RE.test(email)) {
       setTouched({ email: true, password: true })
-      setError('Please enter your email and password')
+      setError('')
       return
     }
     setError('')
@@ -46,61 +47,52 @@ export default function LoginPage({ onSignup, onLoginSuccess }: LoginPageProps) 
 
   return (
     <AuthLayout
-      title="Welcome back"
-      subtitle="Log in to scan, read, and fill forms"
+      title="Log in"
+      subtitle="Your scans and details are saved to your account."
       footer={
         <>
-          Don&apos;t have an account?{' '}
-          <button type="button" onClick={onSignup} className="font-medium text-accent hover:underline">
-            Sign up
+          New to Snappy?{' '}
+          <button type="button" onClick={onSignup} className="-my-3 py-3 font-medium text-accent underline underline-offset-4">
+            Create an account
           </button>
         </>
       }
     >
-      <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>
+      <form className="flex flex-col gap-4" onSubmit={handleSubmit} noValidate>
         <Field
           label="Email"
           type="email"
-          icon={<Envelope size={18} />}
-          placeholder="you@example.com"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           onBlur={() => setTouched((t) => ({ ...t, email: true }))}
           autoComplete="email"
-          aria-invalid={!!emailError}
+          inputMode="email"
+          autoCapitalize="none"
           error={emailError}
         />
 
         <Field
           label="Password"
           type={showPassword ? 'text' : 'password'}
-          icon={<Lock size={18} />}
-          placeholder="Your password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           onBlur={() => setTouched((t) => ({ ...t, password: true }))}
           autoComplete="current-password"
-          aria-invalid={!!passwordError}
           error={passwordError}
           trailing={
-            <button
-              type="button"
-              onClick={() => setShowPassword((v) => !v)}
-              aria-label={showPassword ? 'Hide password' : 'Show password'}
-              className="shrink-0 text-text-faint hover:text-text-muted"
-            >
-              {showPassword ? <EyeSlash size={18} /> : <Eye size={18} />}
-            </button>
+            <IconButton label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((v) => !v)}>
+              {showPassword ? <EyeSlash size={22} /> : <Eye size={22} />}
+            </IconButton>
           }
         />
 
         {error && (
-          <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+          <p role="alert" className="rounded-xl bg-danger-soft px-4 py-3 text-sm text-danger">
             {error}
           </p>
         )}
 
-        <Button type="submit" className="mt-1 w-full" size="lg" loading={loading}>
+        <Button type="submit" className="mt-2 w-full" loading={loading}>
           {loading ? 'Logging in…' : 'Log in'}
         </Button>
       </form>
