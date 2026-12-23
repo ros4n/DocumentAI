@@ -40,6 +40,9 @@ export function useEngineSettings() {
     setServerUrlInput(getServerUrl())
     setServerKeyInput(getServerKey())
     setLlm(getLlmConfig())
+    setOcrTestMsg('')
+    setLlmTestMsg('')
+    setModelsError('')
     setOpen(true)
   }
 
@@ -71,7 +74,7 @@ export function useEngineSettings() {
       const reply = await testConnection(llm)
       setLlmTestOk(true)
       setLlmTestMsg(
-        reply.includes('OK') ? 'Connected — model replied OK' : `Connected — reply: ${reply}`
+        reply.includes('OK') ? 'Connected' : `Connected. Reply: ${reply}`
       )
     } catch (err) {
       setLlmTestOk(false)
@@ -86,10 +89,10 @@ export function useEngineSettings() {
     setOcrTestOk(false)
     setOcrTestMsg('')
     try {
-      const reply = await testOcrServer()
+      const reply = await testOcrServer(serverUrlInput, serverKeyInput)
       setOcrTestOk(true)
       setOcrTestMsg(
-        reply.includes('OK') ? 'Connected — server replied OK' : `Connected — reply: ${reply}`
+        reply.includes('OK') ? 'Connected' : `Connected. Reply: ${reply}`
       )
     } catch (err) {
       setOcrTestOk(false)
@@ -99,14 +102,11 @@ export function useEngineSettings() {
     }
   }
 
-  const engine: 'server' | 'on-device' = serverUrlInput ? 'server' : 'on-device'
-
   return {
     open,
     close: () => setOpen(false),
     openSettings,
     saveSettings,
-    engine,
     serverUrlInput,
     setServerUrlInput,
     serverKeyInput,

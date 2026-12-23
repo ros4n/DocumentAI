@@ -35,7 +35,16 @@ export function applyTheme(pref: ThemePreference): void {
   } else {
     root.setAttribute('data-theme', pref)
   }
+  // Android tints the status bar from theme-color; keep it on the shown theme.
+  const color = resolvedTheme() === 'dark' ? '#1b1811' : '#faf9f7'
+  document
+    .querySelectorAll('meta[name="theme-color"]')
+    .forEach((m) => m.setAttribute('content', color))
+  window.dispatchEvent(new Event(THEME_EVENT))
 }
+
+/** Fires on <window> whenever the shown theme may have changed. */
+export const THEME_EVENT = 'snappy:themechange'
 
 /** Resolve what's actually showing right now (never returns 'system'). */
 export function resolvedTheme(): 'light' | 'dark' {
@@ -46,4 +55,7 @@ export function resolvedTheme(): 'light' | 'dark' {
 
 export function applyStoredTheme(): void {
   applyTheme(getThemePreference())
+  window
+    .matchMedia?.('(prefers-color-scheme: dark)')
+    .addEventListener('change', () => applyTheme(getThemePreference()))
 }

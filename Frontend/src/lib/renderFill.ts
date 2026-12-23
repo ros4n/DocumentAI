@@ -111,8 +111,7 @@ export async function renderFilledForm(
     const h = Math.max(2, py2 - py1)
 
     if (field.kind === 'signature') {
-      // Signatures are never auto-generated — flagged so the user sees why
-      skipped.push(`${field.label || field.id} (signature left blank)`)
+      // Never auto-generated; the review step already says it's left blank.
       continue
     }
 

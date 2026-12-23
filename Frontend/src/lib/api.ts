@@ -8,17 +8,37 @@ export interface AuthUser {
   name: string
 }
 
+/** `status` is 0 when the server could not be reached at all. */
+export class ApiError extends Error {
+  readonly status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+export function isAuthError(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 401 || err.status === 403)
+}
+
 async function request<T>(
   path: string,
-  options: { method?: string; body?: unknown; token?: string } = {}
+  options: { method?: string; body?: unknown; token?: string; keepalive?: boolean } = {}
 ): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (options.token) headers['Authorization'] = `Token ${options.token}`
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  })
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      keepalive: options.keepalive,
+    })
+  } catch {
+    throw new ApiError("Can't reach Snappy. Check your connection and try again.", 0)
+  }
   let data: unknown = null
   try {
     data = await res.json()
@@ -29,7 +49,7 @@ async function request<T>(
     const err = data && typeof data === 'object' && 'error' in data
       ? String((data as { error: unknown }).error)
       : `Server error (HTTP ${res.status})`
-    throw new Error(err)
+    throw new ApiError(err, res.status)
   }
   return data as T
 }
@@ -83,10 +103,11 @@ export interface CustomField {
   value: string
 }
 
+/** Wire format of /profile/ — snake_case, matching ProfileSerializer. */
 export interface ProfilePayload {
-  fullName: string
-  firstName: string
-  lastName: string
+  full_name: string
+  first_name: string
+  last_name: string
   email: string
   phone: string
   dob: string
@@ -98,10 +119,10 @@ export interface ProfilePayload {
   employer: string
   occupation: string
   gender: string
-  maritalStatus: string
+  marital_status: string
   nationality: string
-  idNumber: string
-  customFields: CustomField[]
+  id_number: string
+  custom_fields: CustomField[]
 }
 
 export function apiGetProfile(token: string): Promise<ProfilePayload> {
@@ -154,23 +175,15 @@ export function apiCreateScan(token: string, input: ScanCreateInput): Promise<Sc
 }
 
 export function apiDeleteScan(token: string, id: number): Promise<void> {
-  return request<void>(`/scans/${id}/`, { method: 'DELETE', token })
+  return request<void>(`/scans/${id}/`, { method: 'DELETE', token, keepalive: true })
 }
 
-export function apiSetScanFilled(token: string, id: number, filledImage: string): Promise<ScanRecord> {
-  return request<ScanRecord>(`/scans/${id}/`, {
-    method: 'PATCH',
-    token,
-    body: { filled_image: filledImage },
-  })
-}
-
-export function apiRenameScan(token: string, id: number, name: string): Promise<ScanRecord> {
-  return request<ScanRecord>(`/scans/${id}/`, {
-    method: 'PATCH',
-    token,
-    body: { name },
-  })
+export function apiUpdateScan(
+  token: string,
+  id: number,
+  patch: Partial<Pick<ScanRecord, 'name' | 'filled_image' | 'ocr_text' | 'ocr_engine' | 'pages'>>
+): Promise<ScanRecord> {
+  return request<ScanRecord>(`/scans/${id}/`, { method: 'PATCH', token, body: patch })
 }
 
 export interface OcrApiResult {

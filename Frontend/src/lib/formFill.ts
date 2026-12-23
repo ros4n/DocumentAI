@@ -649,8 +649,9 @@ export function suggestOptions(
     }
   }
   if (field.kind === 'checkbox' && field.group) return []
-  const profileValues = Object.values(profile)
-    .map((v) => String(v).trim())
+  const { customFields, ...fixed } = profile
+  const profileValues = [...Object.values(fixed), ...customFields.map((f) => f.value)]
+    .map((v) => v.trim())
     .filter((v) => v.length > 0 && v.length <= 30)
   return Array.from(new Set(profileValues)).slice(0, 12)
 }

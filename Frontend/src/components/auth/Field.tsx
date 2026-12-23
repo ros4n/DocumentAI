@@ -1,51 +1,28 @@
-import { forwardRef } from 'react'
+import { useId } from 'react'
 import type { InputHTMLAttributes, ReactNode } from 'react'
-import { cn } from '../../lib/utils'
-import { Warning } from '../icons'
 
 interface FieldProps extends InputHTMLAttributes<HTMLInputElement> {
   label: string
-  icon: ReactNode
   error?: string
   trailing?: ReactNode
 }
 
-const Field = forwardRef<HTMLInputElement, FieldProps>(function Field(
-  { label, icon, error, trailing, id, className, ...props },
-  ref
-) {
-  const fid = id ?? label.toLowerCase().replace(/\s+/g, '-')
+export default function Field({ label, error, trailing, ...props }: FieldProps) {
+  const id = useId()
   return (
-    <div className="flex flex-col gap-1.5">
-      <label htmlFor={fid} className="text-xs font-medium text-text-muted">
-        {label}
-      </label>
-      <div
-        className={cn(
-          'flex items-center gap-2 rounded-xl border bg-surface-raised px-3 transition-colors',
-          error ? 'border-danger' : 'border-border focus-within:border-accent'
-        )}
-      >
-        <span className="shrink-0 text-text-faint">{icon}</span>
+    <div>
+      <label htmlFor={id} className="mb-1.5 block text-sm font-medium">{label}</label>
+      <div className="relative">
         <input
-          id={fid}
-          ref={ref}
-          className={cn(
-            'h-11 flex-1 bg-transparent text-[15px] text-text outline-none placeholder:text-text-faint',
-            className
-          )}
+          id={id}
+          className={`field ${trailing ? '!pr-12' : ''} ${error ? '!border-danger' : ''}`}
+          aria-invalid={!!error}
+          aria-describedby={error ? `${id}-error` : undefined}
           {...props}
         />
-        {trailing}
+        {trailing && <div className="absolute right-0 top-0">{trailing}</div>}
       </div>
-      {error && (
-        <p role="alert" className="flex items-center gap-1 text-xs text-danger">
-          <Warning size={13} weight="fill" />
-          {error}
-        </p>
-      )}
+      {error && <p id={`${id}-error`} role="alert" className="mt-1.5 text-sm text-danger">{error}</p>}
     </div>
   )
-})
-
-export default Field
+}

@@ -1,11 +1,10 @@
 import { useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
-import { motion } from 'framer-motion'
 import { Button } from './ui/button'
-import { Dialog, DialogContent, DialogTitle } from './ui/dialog'
-import { StatusPill, DialogActions } from './dialogs/_shared'
-import { CursorClick, BoundingBox as BoundingBoxIcon, ArrowCounterClockwise } from './icons'
-import { staggerChild, staggerParent } from '../lib/motion'
+import IconButton from './ui/IconButton'
+import Segmented from './ui/Segmented'
+import Sheet from './ui/sheet'
+import { MagnifyingGlassMinus, MagnifyingGlassPlus, Trash } from './icons'
 import { FIELD_TYPES } from '../lib/types'
 import type { BoundingBox, DetectedField, FieldDetectionResult, FieldType } from '../lib/types'
 
@@ -24,38 +23,16 @@ const TYPE_LABELS: Record<FieldType, string> = {
   date: 'Date',
 }
 
-function confidenceClass(confidence: number): 'high' | 'mid' | 'low' {
-  if (confidence >= 0.8) return 'high'
-  if (confidence >= 0.5) return 'mid'
-  return 'low'
-}
-
-const BOX_TONE: Record<'high' | 'mid' | 'low', string> = {
-  high: 'border-success bg-success/10',
-  mid: 'border-warning bg-warning/10',
-  low: 'border-danger bg-danger/10',
-}
-const DOT_TONE: Record<'high' | 'mid' | 'low', string> = {
-  high: 'bg-success',
-  mid: 'bg-warning',
-  low: 'bg-danger',
-}
-
-const selectCls =
-  'h-10 rounded-lg border border-border bg-surface-raised px-3 text-sm text-text outline-none focus:border-accent'
+/** Worth a look before filling: a weak guess, or nothing to match on. */
+const needsCheck = (f: DetectedField) => f.confidence < 0.5 || !f.label.trim()
 
 type Mode = 'select' | 'draw'
-type HandleDir = 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w'
-const HANDLES: HandleDir[] = ['nw', 'ne', 'sw', 'se', 'n', 's', 'e', 'w']
+/** Two opposite corners are enough, and unlike eight they leave a thin
+ *  field line reachable with a thumb. */
+type HandleDir = 'nw' | 'se'
 const HANDLE_STYLE: Record<HandleDir, string> = {
-  nw: 'left-0 top-0 -translate-x-1/2 -translate-y-1/2 cursor-nwse-resize',
-  ne: 'right-0 top-0 translate-x-1/2 -translate-y-1/2 cursor-nesw-resize',
-  sw: 'left-0 bottom-0 -translate-x-1/2 translate-y-1/2 cursor-nesw-resize',
-  se: 'right-0 bottom-0 translate-x-1/2 translate-y-1/2 cursor-nwse-resize',
-  n: 'left-1/2 top-0 -translate-x-1/2 -translate-y-1/2 cursor-ns-resize',
-  s: 'left-1/2 bottom-0 -translate-x-1/2 translate-y-1/2 cursor-ns-resize',
-  e: 'right-0 top-1/2 translate-x-1/2 -translate-y-1/2 cursor-ew-resize',
-  w: 'left-0 top-1/2 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize',
+  nw: '-left-2.5 -top-2.5',
+  se: '-bottom-2.5 -right-2.5',
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
@@ -73,9 +50,12 @@ export default function FieldReviewOverlay({
   const [fields, setFields] = useState<DetectedField[]>(detection.fields)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [mode, setMode] = useState<Mode>('select')
+  const [zoomed, setZoomed] = useState(false)
   const [drawRect, setDrawRect] = useState<BoundingBox | null>(null)
 
   const canvasRef = useRef<HTMLDivElement>(null)
+  /** A drag ends in a click on the page; that one must not deselect. */
+  const draggedRef = useRef(false)
   const dragRef = useRef<
     | { id: string; kind: 'move' | HandleDir; startImg: { x: number; y: number }; startBox: BoundingBox }
     | {
@@ -113,12 +93,6 @@ export default function FieldReviewOverlay({
     setSelectedId(null)
   }
 
-  const resetFields = () => {
-    setFields(detection.fields)
-    setSelectedId(null)
-    setMode('select')
-  }
-
   /* ── Pointer interaction ─────────────────────────────────────────── */
 
   const beginBoxDrag = (
@@ -129,7 +103,7 @@ export default function FieldReviewOverlay({
     e.stopPropagation()
     e.preventDefault()
     try { canvasRef.current?.setPointerCapture(e.pointerId) } catch { /* synthetic / unsupported */ }
-    setSelectedId(field.id)
+    draggedRef.current = true
     dragRef.current = {
       id: field.id,
       kind,
@@ -146,9 +120,6 @@ export default function FieldReviewOverlay({
       const zero = { x: p.x, y: p.y, width: 0, height: 0 }
       dragRef.current = { id: '__draw__', kind: 'draw', startImg: p, startBox: zero, rect: zero }
       setDrawRect(zero)
-    } else {
-      // click on empty image → deselect
-      setSelectedId(null)
     }
   }
 
@@ -221,6 +192,7 @@ export default function FieldReviewOverlay({
         ])
         setSelectedId(id)
       }
+      draggedRef.current = true
       setDrawRect(null)
       setMode('select')
     }
@@ -233,142 +205,36 @@ export default function FieldReviewOverlay({
     height: `${(b.height / ph) * 100}%`,
   })
 
-  const counts = {
-    high: fields.filter((f) => confidenceClass(f.confidence) === 'high').length,
-    mid: fields.filter((f) => confidenceClass(f.confidence) === 'mid').length,
-    low: fields.filter((f) => confidenceClass(f.confidence) === 'low').length,
-  }
-
-  const tierLabel =
-    detection.tierUsed === 'acroform'
-      ? 'PDF form layer'
-      : detection.tierUsed === 'vlm'
-        ? 'AI vision'
-        : 'On-device'
-
-  const dirty = fields !== detection.fields
+  const toCheck = fields.filter(needsCheck).length
 
   return (
-    <Dialog open onOpenChange={(o) => { if (!o) onCancel() }}>
-      <DialogContent className="wm-dialog" showCloseButton={false}>
-        <DialogTitle className="sr-only">Review detected fields</DialogTitle>
-
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h3 className="font-display text-base font-semibold">Detected fields</h3>
-            <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-muted">
-              {counts.high} confident · {counts.mid} unsure · {counts.low} need review
-              <StatusPill tone={detection.tierUsed === 'cv' ? 'neutral' : 'ai'}>{tierLabel}</StatusPill>
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <div className="flex rounded-full bg-surface-sunken p-0.5 text-[11px] font-medium">
-              <button
-                onClick={() => setMode('select')}
-                className={`flex items-center gap-1 rounded-full px-2 py-1 ${mode === 'select' ? 'bg-surface-raised text-text shadow-sm' : 'text-text-muted'}`}
-              >
-                <CursorClick size={12} />
-                Edit
-              </button>
-              <button
-                onClick={() => {
-                  setMode('draw')
-                  setSelectedId(null)
-                }}
-                className={`flex items-center gap-1 rounded-full px-2 py-1 ${mode === 'draw' ? 'bg-surface-raised text-text shadow-sm' : 'text-text-muted'}`}
-              >
-                <BoundingBoxIcon size={12} />
-                Add box
-              </button>
-            </div>
-            {dirty && (
-              <button
-                onClick={resetFields}
-                title="Reset to detected"
-                className="grid size-7 place-items-center rounded-full text-text-faint hover:text-text"
-              >
-                <ArrowCounterClockwise size={13} />
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="max-h-[46dvh] overflow-auto rounded-xl border border-border">
-          <div
-            ref={canvasRef}
-            className={`relative select-none ${mode === 'draw' ? 'cursor-crosshair' : ''}`}
-            onPointerDown={onCanvasPointerDown}
-            onPointerMove={onCanvasPointerMove}
-            onPointerUp={onCanvasPointerUp}
-            onPointerCancel={onCanvasPointerUp}
-          >
-            <img
-              src={imageDataUrl}
-              alt="Form page"
-              draggable={false}
-              className="pointer-events-none block w-full"
+    <Sheet
+      full
+      title="Check the fields"
+      detail={
+        fields.length === 0
+          ? 'No fields found'
+          : `${fields.length} found${toCheck > 0 ? `, ${toCheck} to check` : ''}`
+      }
+      trailing={
+        <IconButton label={zoomed ? 'Zoom out' : 'Zoom in'} onClick={() => setZoomed((z) => !z)}>
+          {zoomed ? <MagnifyingGlassMinus size={24} /> : <MagnifyingGlassPlus size={24} />}
+        </IconButton>
+      }
+      onClose={onCancel}
+      actions={
+        selected ? (
+          <div className="flex w-full flex-col gap-2">
+            <input
+              className="field"
+              value={selected.label}
+              onChange={(e) => updateSelected({ label: e.target.value })}
+              placeholder="Field name, e.g. Date of birth"
+              aria-label="Field name"
             />
-
-            {fields.map((f, i) => {
-              const cls = confidenceClass(f.confidence)
-              const isSel = selectedId === f.id
-              return (
-                <div
-                  key={f.id}
-                  style={pct(f.bbox)}
-                  onPointerDown={(e) => mode === 'select' && beginBoxDrag(e, f, 'move')}
-                  className={`absolute rounded border-2 ${BOX_TONE[cls]} ${
-                    mode === 'select' ? 'cursor-move' : 'pointer-events-none'
-                  } ${isSel ? 'z-10 ring-[3px] ring-accent/40' : ''}`}
-                >
-                  <span className="pointer-events-none absolute -left-1.5 -top-[9px] flex h-4 min-w-4 items-center justify-center rounded-full bg-black/80 px-[3px] font-mono text-[9px] text-white">
-                    {i + 1}
-                  </span>
-                  {isSel && mode === 'select' &&
-                    HANDLES.map((h) => (
-                      <span
-                        key={h}
-                        onPointerDown={(e) => beginBoxDrag(e, f, h)}
-                        className={`absolute size-2.5 rounded-[3px] border-2 border-white bg-accent ${HANDLE_STYLE[h]}`}
-                      />
-                    ))}
-                </div>
-              )
-            })}
-
-            {drawRect && (
-              <div
-                style={pct(drawRect)}
-                className="pointer-events-none absolute rounded border-2 border-dashed border-accent bg-accent/10"
-              />
-            )}
-          </div>
-        </div>
-
-        {mode === 'draw' && (
-          <p className="text-center text-xs text-text-muted">
-            Drag on the form to draw a field box.
-          </p>
-        )}
-
-        {selected ? (
-          <motion.div
-            className="flex flex-col gap-2 rounded-xl border border-border bg-surface-raised p-3"
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.2 }}
-          >
-            <div className="flex gap-2">
-              <input
-                className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-surface-raised px-3 text-sm text-text outline-none focus:border-accent"
-                value={selected.label}
-                onChange={(e) => updateSelected({ label: e.target.value })}
-                placeholder="What should this field be called?"
-                aria-label="Field label"
-                autoFocus
-              />
+            <div className="flex items-center gap-2">
               <select
-                className={selectCls}
+                className="field flex-1"
                 value={selected.fieldType}
                 onChange={(e) => updateSelected({ fieldType: e.target.value as FieldType })}
                 aria-label="Field type"
@@ -377,74 +243,124 @@ export default function FieldReviewOverlay({
                   <option key={t} value={t}>{TYPE_LABELS[t]}</option>
                 ))}
               </select>
+              <IconButton label="Remove field" className="text-danger" onClick={removeSelected}>
+                <Trash size={22} />
+              </IconButton>
+              <Button onClick={() => setSelectedId(null)}>Done</Button>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusPill
-                tone={
-                  confidenceClass(selected.confidence) === 'high'
-                    ? 'ok'
-                    : confidenceClass(selected.confidence) === 'mid'
-                      ? 'warn'
-                      : 'neutral'
-                }
+          </div>
+        ) : (
+          <Button className="flex-1" onClick={() => onConfirm(fields)} disabled={fields.length === 0}>
+            Match to my details
+          </Button>
+        )
+      }
+    >
+      <Segmented
+        label="Editing mode"
+        value={mode}
+        options={[
+          { value: 'select', label: 'Edit fields' },
+          { value: 'draw', label: 'Add a field' },
+        ]}
+        onChange={(m) => {
+          setMode(m)
+          if (m === 'draw') setSelectedId(null)
+        }}
+      />
+      <p className="my-3 text-sm text-text-muted">
+        {mode === 'draw'
+          ? 'Drag across the blank space where the answer goes.'
+          : 'Tap a box to rename, move or remove it.'}
+      </p>
+
+      <div className="overflow-x-auto rounded-xl border border-border bg-white">
+        <div
+          ref={canvasRef}
+          className={`relative select-none ${zoomed ? 'w-[200%]' : 'w-full'} ${mode === 'draw' ? 'touch-none cursor-crosshair' : ''}`}
+          onPointerDown={onCanvasPointerDown}
+          onPointerMove={onCanvasPointerMove}
+          onPointerUp={onCanvasPointerUp}
+          onPointerCancel={onCanvasPointerUp}
+          onClick={() => {
+            if (!draggedRef.current) setSelectedId(null)
+            draggedRef.current = false
+          }}
+        >
+          <img src={imageDataUrl} alt="Form page" draggable={false} className="pointer-events-none block w-full" />
+
+          {fields.map((f) => {
+            const isSel = selectedId === f.id
+            const tone = needsCheck(f)
+              ? 'border-[#b45309] bg-[#b45309]/15'
+              : 'border-[#0e7a65] bg-[#0e7a65]/15'
+            return (
+              <div
+                key={f.id}
+                style={pct(f.bbox)}
+                onClick={(e) => {
+                  if (mode !== 'select') return
+                  e.stopPropagation()
+                  draggedRef.current = false
+                  setSelectedId(f.id)
+                }}
+                onPointerDown={(e) => {
+                  // Only the selected box drags, so the page still scrolls.
+                  if (mode === 'select' && isSel) beginBoxDrag(e, f, 'move')
+                }}
+                className={`absolute rounded-[3px] border-[1.5px] after:absolute after:-inset-1.5 after:content-[''] ${tone} ${
+                  mode === 'draw' ? 'pointer-events-none' : ''
+                } ${isSel ? 'z-10 touch-none cursor-move outline-2 outline-offset-2 outline-[#0e7a65]' : ''}`}
               >
-                {Math.round(selected.confidence * 100)}%
-              </StatusPill>
-              <StatusPill>{selected.source === 'cv' && selected.id.startsWith('manual_') ? 'manual' : selected.source}</StatusPill>
-              {selected.groupId && <StatusPill>{selected.groupId}</StatusPill>}
+                {isSel &&
+                  (['nw', 'se'] as const).map((h) => (
+                    <span
+                      key={h}
+                      onPointerDown={(e) => beginBoxDrag(e, f, h)}
+                      className={`absolute z-10 size-4 touch-none rounded-full border-2 border-white bg-[#0e7a65] after:absolute after:-inset-3 after:content-[''] ${HANDLE_STYLE[h]}`}
+                    />
+                  ))}
+              </div>
+            )
+          })}
+
+          {drawRect && (
+            <div
+              style={pct(drawRect)}
+              className="pointer-events-none absolute border-2 border-dashed border-[#0e7a65] bg-[#0e7a65]/10"
+            />
+          )}
+        </div>
+      </div>
+
+      {(detection.warnings ?? []).some((w) => w.includes('only page 1')) && (
+        <p className="mt-3 text-sm text-text-muted">Only the first page of this PDF will be filled.</p>
+      )}
+
+      {fields.length > 0 && (
+        <ul className="mt-5 divide-y divide-border border-t border-border">
+          {fields.map((f) => (
+            <li key={f.id}>
               <button
                 type="button"
-                onClick={removeSelected}
-                className="ml-auto text-xs font-medium text-danger hover:underline"
+                onClick={() => {
+                  setMode('select')
+                  setSelectedId(f.id)
+                }}
+                className="flex min-h-12 w-full items-center gap-3 py-2 text-left"
               >
-                Remove
-              </button>
-            </div>
-          </motion.div>
-        ) : (
-          <motion.div
-            className="flex max-h-[26vh] flex-col gap-1 overflow-auto"
-            initial="initial"
-            animate="animate"
-            variants={staggerParent}
-          >
-            {fields.map((f, i) => {
-              const cls = confidenceClass(f.confidence)
-              return (
-                <motion.button
-                  key={f.id}
-                  type="button"
-                  variants={staggerChild}
-                  onClick={() => {
-                    setMode('select')
-                    setSelectedId(f.id)
-                  }}
-                  className="flex items-center gap-2 rounded-lg border border-border bg-surface-raised px-3 py-2 text-left hover:border-border-strong"
-                >
-                  <span className={`size-2 shrink-0 rounded-full ${DOT_TONE[cls]}`} />
-                  <span className="font-mono text-xs text-text-faint">{i + 1}</span>
-                  <span className="min-w-0 flex-1 truncate text-sm text-text">
-                    {f.label || <em className="text-text-faint">Unlabeled</em>}
+                <span className="min-w-0 flex-1">
+                  <span className={`block truncate text-[15px] ${f.label ? '' : 'text-text-muted'}`}>
+                    {f.label || 'Unnamed field'}
                   </span>
-                  <StatusPill>{TYPE_LABELS[f.fieldType]}</StatusPill>
-                </motion.button>
-              )
-            })}
-            {fields.length === 0 && (
-              <p className="px-1 py-3 text-center text-xs text-text-muted">
-                No fields. Switch to "Add box" and draw one, or cancel and rescan.
-              </p>
-            )}
-          </motion.div>
-        )}
-
-        <DialogActions>
-          <Button variant="secondary" onClick={onCancel}>Cancel</Button>
-          <Button onClick={() => onConfirm(fields)} disabled={fields.length === 0}>
-            Continue with {fields.length} field{fields.length === 1 ? '' : 's'}
-          </Button>
-        </DialogActions>
-      </DialogContent>
-    </Dialog>
+                  {needsCheck(f) && <span className="block text-sm text-warning">Check this one</span>}
+                </span>
+                <span className="text-sm text-text-muted">{TYPE_LABELS[f.fieldType]}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Sheet>
   )
 }

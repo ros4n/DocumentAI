@@ -11,7 +11,7 @@ import { renderFilledForm } from '../lib/renderFill'
 import { hasProfileData, loadProfile } from '../lib/profile'
 import {
   apiCreateScan,
-  apiSetScanFilled,
+  apiUpdateScan,
   getSession,
 } from '../lib/api'
 import type { ScanRecord } from '../lib/api'
@@ -20,25 +20,25 @@ import {
   extractTextFromImage,
   extractTextFromPdf,
   getPdfFirstPage,
+  getPdfPageCount,
 } from '../lib/ocr'
 import type { OcrResult } from '../lib/ocr'
-import { downscaleDataUrl } from '../lib/image'
+import { downscaleDataUrl, readImageFile } from '../lib/image'
 import { defaultScanName } from '../lib/scanFormat'
+import { fileBase, saveImage, savePdf, shareImage } from '../lib/exportFile'
 import { preprocessScan } from '../lib/preprocess'
 import type { PreprocessMeta, PreprocessResult } from '../lib/preprocess'
 
 export type FullscreenImageState = {
   originalSrc: string
-  originalAlt: string
   filledSrc: string
-  filledAlt: string
-  title: string
-  subtitle: string
 }
 
 type Edit = FillDecision & { include: boolean }
 
 interface Options {
+  /** The Scan tab is showing. The camera only runs while it is. */
+  active: boolean
   /** Append newly-created scans to the shared history list. */
   onScanCreated: (record: ScanRecord) => void
   /** Reflect server-side updates (filled image saved) into the shared list. */
@@ -52,16 +52,25 @@ interface Options {
  * HomePage so typing in an unrelated tab (e.g. history search) no longer
  * re-renders the camera view.
  */
-export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: Options) {
+export function useScanSession({ active, onScanCreated, onScanUpdated, onNeedProfile }: Options) {
   const videoRef = useRef<HTMLVideoElement>(null)
-  const streamRef = useRef<MediaStream | null>(null)
+  const trackRef = useRef<MediaStreamTrack | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const pdfInputRef = useRef<HTMLInputElement>(null)
+  /** Bumped per document, so slow work for a discarded scan is ignored. */
+  const docRef = useRef(0)
+  const undoToastRef = useRef<string | number | null>(null)
   /** Original source bytes for the field-detection pipeline (PDF → Tier 0). */
   const sourceFileRef = useRef<File | null>(null)
   const sourceTypeRef = useRef<'image' | 'pdf'>('image')
+  const originRef = useRef<ScanRecord['source']>('camera')
 
+  const [wantCamera, setWantCamera] = useState(false)
   const [streamActive, setStreamActive] = useState(false)
+  const [torch, setTorch] = useState<'unsupported' | 'off' | 'on'>('unsupported')
+  /** Page count when the current document is a PDF, otherwise 0. */
+  const [pdfPages, setPdfPages] = useState(0)
+  const [opening, setOpening] = useState(false)
   const [cameraError, setCameraError] = useState('')
   /** Raw pixels straight off the camera / upload. Kept for the "Original"
    *  toggle and as the crop source. */
@@ -95,35 +104,122 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
   const [resultOpen, setResultOpen] = useState(false)
   const [fullscreenImage, setFullscreenImage] = useState<FullscreenImageState | null>(null)
 
+  // Skip the "turn on camera" step for anyone who already allowed it.
   useEffect(() => {
-    return () => {
-      streamRef.current?.getTracks().forEach((t) => t.stop())
-    }
+    navigator.permissions
+      ?.query({ name: 'camera' as PermissionName })
+      .then((p) => {
+        if (p.state === 'granted') setWantCamera(true)
+      })
+      .catch(() => {
+        /* not queryable here; the button still works */
+      })
   }, [])
+
+  // The stream follows what's on screen: it stops behind a captured scan, on
+  // other tabs and in the background, and comes back by itself.
+  const [pageVisible, setPageVisible] = useState(() => !document.hidden)
+  useEffect(() => {
+    const onChange = () => setPageVisible(!document.hidden)
+    document.addEventListener('visibilitychange', onChange)
+    return () => document.removeEventListener('visibilitychange', onChange)
+  }, [])
+
+  const cameraOn = wantCamera && active && pageVisible && !captured
+  useEffect(() => {
+    if (!cameraOn) return
+    let cancelled = false
+    let stream: MediaStream | null = null
+    const start = async () => {
+      try {
+        if (!navigator.mediaDevices) throw new Error('no camera API')
+        stream = await navigator.mediaDevices.getUserMedia({
+          // Without a size hint Chrome hands back 640x480, too coarse for OCR.
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 2560 },
+            height: { ideal: 1440 },
+          },
+          audio: false,
+        })
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop())
+          return
+        }
+        const track = stream.getVideoTracks()[0]
+        trackRef.current = track
+        const caps = track.getCapabilities?.() as { torch?: boolean } | undefined
+        setTorch(caps?.torch ? 'off' : 'unsupported')
+        if (videoRef.current) videoRef.current.srcObject = stream
+        setStreamActive(true)
+      } catch (err) {
+        if (cancelled) return
+        const name = (err as Error).name
+        setWantCamera(false)
+        setCameraError(
+          name === 'NotAllowedError'
+            ? "Camera access is blocked. Allow it in your browser's site settings, or add a photo or PDF."
+            : name === 'NotReadableError'
+              ? 'Another app is using the camera. Close it and try again.'
+              : 'No camera found. Add a photo or PDF instead.'
+        )
+      }
+    }
+    void start()
+    return () => {
+      cancelled = true
+      stream?.getTracks().forEach((t) => t.stop())
+      trackRef.current = null
+      setStreamActive(false)
+      setTorch('unsupported')
+    }
+  }, [cameraOn])
+
+  const toggleTorch = async () => {
+    const next = torch !== 'on'
+    try {
+      await trackRef.current?.applyConstraints({
+        advanced: [{ torch: next } as MediaTrackConstraintSet],
+      })
+      setTorch(next ? 'on' : 'off')
+    } catch {
+      setTorch('unsupported')
+    }
+  }
 
   const saveScanToHistory = async (
     preview: string,
     result: OcrResult,
     scanType: 'image' | 'pdf',
-    source: 'camera' | 'upload' | 'pdf'
+    doc: number
   ) => {
     const session = getSession()
     if (!session) return
     try {
+      const text = { ocr_text: result.text, ocr_engine: result.engine, pages: result.pages }
+      // Reading the same document twice updates its entry, not a second copy.
+      if (activeScanId) {
+        onScanUpdated(await apiUpdateScan(session.token, activeScanId, text))
+        return
+      }
       const record = await apiCreateScan(session.token, {
         scan_type: scanType,
-        source,
-        name: defaultScanName(new Date().toISOString()),
+        source: originRef.current,
+        name: docName(),
         preview_image: preview,
-        ocr_text: result.text,
-        ocr_engine: result.engine,
-        pages: result.pages,
+        ...text,
       })
-      setActiveScanId(record.id)
+      if (docRef.current === doc) setActiveScanId(record.id)
       onScanCreated(record)
     } catch {
-      toast('Scan saved on device only (server offline)')
+      toast.error("This scan couldn't be added to your scans. Check your connection.")
     }
+  }
+
+  /** Uploaded files keep their own name; camera shots get a dated one. */
+  const docName = () => {
+    const file = sourceFileRef.current?.name.replace(/\.[^.]+$/, '').trim()
+    return (file || defaultScanName(new Date().toISOString())).slice(0, 200)
   }
 
   const resetEnhance = () => {
@@ -145,9 +241,6 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
       setEnhanced(res.dataUrl)
       setEnhanceMeta(res.meta)
       setEnhancing(false)
-      if (res.meta.blurry) {
-        toast('This scan looks blurry — retake for a sharper read')
-      }
     }).catch(() => {
       if (enhancePromiseRef.current !== p) return
       setEnhancing(false)
@@ -172,85 +265,115 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
     return captured ?? ''
   }
 
-  const startCamera = async () => {
+  const startCamera = () => {
     setCameraError('')
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-        audio: false,
-      })
-      streamRef.current = stream
-      if (videoRef.current) videoRef.current.srcObject = stream
-      setStreamActive(true)
-    } catch {
-      setStreamActive(false)
-      setCameraError('Camera unavailable. Upload an image instead.')
-    }
+    setWantCamera(true)
+  }
+
+  /** Start on a new document. Everything tied to the previous one goes, in
+   *  particular its record id: a later fill must not overwrite that entry. */
+  const begin = (file: File | null, type: 'image' | 'pdf', origin: ScanRecord['source']) => {
+    docRef.current += 1
+    // An Undo for the previous scan no longer applies.
+    if (undoToastRef.current !== null) toast.dismiss(undoToastRef.current)
+    undoToastRef.current = null
+    sourceFileRef.current = file
+    sourceTypeRef.current = type
+    originRef.current = origin
+    setActiveScanId(null)
+    setPdfPages(0)
+    setUseEnhanced(true)
+    setOcrResult(null)
+    closeFillFlow()
+    resetEnhance()
+    return docRef.current
   }
 
   const capture = () => {
     const video = videoRef.current
-    if (!video || !streamActive) return
+    if (!video || !streamActive || !video.videoWidth) return
     const canvas = document.createElement('canvas')
     canvas.width = video.videoWidth
     canvas.height = video.videoHeight
     canvas.getContext('2d')!.drawImage(video, 0, 0)
-    sourceFileRef.current = null
-    sourceTypeRef.current = 'image'
+    navigator.vibrate?.(12)
+    begin(null, 'image', 'camera')
     const shot = canvas.toDataURL('image/jpeg', 0.92)
     setCaptured(shot)
     runEnhance(shot)
   }
 
-  const handleUpload = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    sourceFileRef.current = file
-    sourceTypeRef.current = 'image'
-    const reader = new FileReader()
-    reader.onload = () => {
-      const shot = reader.result as string
-      setCaptured(shot)
-      runEnhance(shot)
-    }
-    reader.readAsDataURL(file)
-    e.target.value = ''
-  }
-
-  const saveScan = () => {
-    if (!captured) return
-    const a = document.createElement('a')
-    a.href = captured
-    a.download = `snappy-scan-${Date.now()}.jpg`
-    a.click()
-    toast('Scan saved')
-  }
-
-  const shareScan = async () => {
-    if (!captured) return
-    const blob = await (await fetch(captured)).blob()
-    const file = new File([blob], 'scan.jpg', { type: 'image/jpeg' })
-    if (navigator.share) {
-      try {
-        await navigator.share({ files: [file], title: 'Snappy scan' })
-      } catch {
-        /* user cancelled */
-      }
-    } else {
-      try {
-        await navigator.clipboard.writeText(captured)
-        toast('Image copied to clipboard')
-      } catch {
-        toast('Sharing not supported on this device')
-      }
-    }
-  }
-
-  const retake = () => {
-    sourceFileRef.current = null
-    sourceTypeRef.current = 'image'
+  /** Any file: the photo picker, the PDF picker or Android's share sheet. */
+  const openFile = async (file: File) => {
+    if (ocrBusy || fillBusy) return
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
+    const doc = begin(file, isPdf ? 'pdf' : 'image', isPdf ? 'pdf' : 'upload')
     setCaptured(null)
-    resetEnhance()
+    setOpening(true)
+    try {
+      if (isPdf) {
+        const [page, count] = await Promise.all([getPdfFirstPage(file), getPdfPageCount(file)])
+        if (docRef.current !== doc) return
+        setPdfPages(count)
+        setCaptured(page)
+      } else {
+        const shot = await readImageFile(file)
+        if (docRef.current !== doc) return
+        setCaptured(shot)
+        runEnhance(shot)
+      }
+    } catch (err) {
+      if (docRef.current === doc) toast.error((err as Error).message)
+    } finally {
+      if (docRef.current === doc) setOpening(false)
+    }
+  }
+
+  const handlePick = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (file) void openFile(file)
+  }
+
+  const shown = useEnhanced && enhanced ? enhanced : captured
+  const exportScan = (kind: 'image' | 'pdf' | 'share') => {
+    if (!shown) return
+    const name = fileBase(docName())
+    if (kind === 'image') saveImage(shown, name)
+    else if (kind === 'pdf') void savePdf(shown, name)
+    else void shareImage(shown, name)
+  }
+
+  /** Back to the camera. The scan can be brought back from the snackbar. */
+  const retake = () => {
+    if (!captured || ocrBusy || fillBusy) return
+    const prev = {
+      captured, enhanced, enhanceMeta, useEnhanced, activeScanId, pdfPages,
+      file: sourceFileRef.current,
+      type: sourceTypeRef.current,
+      origin: originRef.current,
+    }
+    const doc = begin(null, 'image', 'camera')
+    setCaptured(null)
+    if (prev.activeScanId) return // already in the scan list
+    undoToastRef.current = toast('Scan discarded', {
+      action: {
+        label: 'Undo',
+        onClick: () => {
+          if (docRef.current !== doc) return
+          begin(prev.file, prev.type, prev.origin)
+          setCaptured(prev.captured)
+          setPdfPages(prev.pdfPages)
+          setUseEnhanced(prev.useEnhanced)
+          if (prev.enhanced) {
+            setEnhanced(prev.enhanced)
+            setEnhanceMeta(prev.enhanceMeta)
+          } else if (prev.type === 'image') {
+            runEnhance(prev.captured)
+          }
+        },
+      },
+    })
   }
 
   const recropped = (cropped: string) => {
@@ -260,51 +383,23 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
 
   const extractFromCapture = async () => {
     if (!captured || ocrBusy) return
+    const doc = docRef.current
+    const pdf = sourceTypeRef.current === 'pdf' ? sourceFileRef.current : null
     setOcrBusy(true)
     setOcrStatus(enhancing ? 'Cleaning up the scan…' : 'Reading text…')
     try {
-      const img = await resolveScanImage()
+      const img = pdf ? captured : await resolveScanImage()
       setOcrStatus('Reading text…')
-      const result = await extractTextFromImage(img)
+      const result = pdf
+        ? await extractTextFromPdf(pdf, (page, total) =>
+            setOcrStatus(`Reading page ${page} of ${total}…`)
+          )
+        : await extractTextFromImage(img)
       setOcrResult(result)
-      if (result.serverError) toast('Server failed — used on-device OCR')
-      try {
-        const preview = await downscaleDataUrl(img, 480)
-        await saveScanToHistory(preview, result, 'image', streamActive ? 'camera' : 'upload')
-      } catch {
-        /* history save is best-effort */
-      }
+      const preview = await downscaleDataUrl(img, 480)
+      await saveScanToHistory(preview, result, pdf ? 'pdf' : 'image', doc)
     } catch (err) {
-      toast((err as Error).message)
-    } finally {
-      setOcrBusy(false)
-      setOcrStatus('')
-    }
-  }
-
-  const handlePdfUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    e.target.value = ''
-    if (!file || ocrBusy) return
-    sourceFileRef.current = file
-    sourceTypeRef.current = 'pdf'
-    setOcrBusy(true)
-    setOcrStatus('Loading PDF…')
-    try {
-      const result = await extractTextFromPdf(file, (page, total) => {
-        setOcrStatus(`Reading page ${page} of ${total}…`)
-      })
-      setOcrResult(result)
-      if (result.serverError) toast('Server failed — used on-device OCR')
-      try {
-        const firstPage = await getPdfFirstPage(file)
-        const preview = await downscaleDataUrl(firstPage, 480)
-        await saveScanToHistory(preview, result, 'pdf', 'pdf')
-      } catch {
-        /* history save is best-effort */
-      }
-    } catch (err) {
-      toast((err as Error).message)
+      toast.error((err as Error).message)
     } finally {
       setOcrBusy(false)
       setOcrStatus('')
@@ -315,7 +410,7 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
     if (!captured || fillBusy) return
     const profile = loadProfile()
     if (!hasProfileData(profile)) {
-      toast('Save your details in the Profile tab first')
+      toast('Add your details first. Snappy fills forms from them.')
       onNeedProfile()
       return
     }
@@ -330,11 +425,13 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
         file = dataUrlToFile(sessionImage, 'scan.jpg')
         inputType = 'image'
       }
-      setRenderImage(sessionImage)
       setFillStatus('Detecting fields…')
       const result = await detectFieldsWithImage(file, inputType, (stage) => {
         setFillStatus(stage)
       })
+      // Boxes are measured on this exact raster, so render on it too.
+      sessionImage = result.imageDataUrl
+      setRenderImage(sessionImage)
 
       if (
         result.detection.fields.length === 0 &&
@@ -344,13 +441,13 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
         const legacy = await analyzeForm(sessionImage, profile)
         setAnalysis(legacy)
         setEdits(legacy.decisions.map((d) => ({ ...d, include: true })))
-        if (legacy.error) toast('AI failed — used on-device matching')
+        if (legacy.error) toast("AI matching isn't responding. Matched by keyword instead.")
         return
       }
 
       setDetection(result)
     } catch (err) {
-      toast((err as Error).message)
+      toast.error((err as Error).message)
     } finally {
       setFillBusy(false)
       setFillStatus('')
@@ -367,9 +464,9 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
       const result = await analyzeDetectedFields(merged, loadProfile())
       setAnalysis(result)
       setEdits(result.decisions.map((d) => ({ ...d, include: true })))
-      if (result.error) toast('AI failed — used keyword matching')
+      if (result.error) toast("AI matching isn't responding. Matched by keyword instead.")
     } catch (err) {
-      toast((err as Error).message)
+      toast.error((err as Error).message)
     } finally {
       setFillBusy(false)
       setFillStatus('')
@@ -396,7 +493,7 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
       setFilledSaved(false)
       setResultOpen(true)
     } catch (err) {
-      toast((err as Error).message)
+      toast.error((err as Error).message)
     } finally {
       setFillBusy(false)
       setFillStatus('')
@@ -407,7 +504,7 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
     if (!filledImage || filledSaved) return
     const session = getSession()
     if (!session) {
-      toast('Log in to save scans to history')
+      toast('Log in to save scans')
       return
     }
     setFillBusy(true)
@@ -415,14 +512,16 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
     try {
       const storedImage = await downscaleDataUrl(filledImage, 1600, 0.85)
       if (activeScanId) {
-        const updated = await apiSetScanFilled(session.token, activeScanId, storedImage)
+        const updated = await apiUpdateScan(session.token, activeScanId, {
+          filled_image: storedImage,
+        })
         onScanUpdated(updated)
       } else {
-        const preview = captured ? await downscaleDataUrl(captured, 480) : ''
+        const preview = shown ? await downscaleDataUrl(shown, 480) : ''
         const record = await apiCreateScan(session.token, {
-          scan_type: 'image',
-          source: streamActive ? 'camera' : 'upload',
-          name: defaultScanName(new Date().toISOString()),
+          scan_type: sourceTypeRef.current,
+          source: originRef.current,
+          name: docName(),
           preview_image: preview,
           filled_image: storedImage,
         })
@@ -430,9 +529,8 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
         onScanCreated(record)
       }
       setFilledSaved(true)
-      toast('Filled scan saved to history')
     } catch {
-      toast('Could not save — server offline')
+      toast.error("Couldn't save the form. Check your connection and try again.")
     } finally {
       setFillBusy(false)
       setFillStatus('')
@@ -492,11 +590,14 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
       setCaptured: recropped,
       startCamera,
       takePhoto: capture,
-      handleUpload,
-      handlePdfUpload,
+      torch,
+      toggleTorch,
+      handlePick,
+      openFile,
+      opening,
+      pdfPages,
       retake,
-      saveScan,
-      shareScan,
+      exportScan,
       // scan clean-up
       enhancing,
       enhanceMeta,
@@ -504,7 +605,7 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
       hasEnhanced: !!enhanced,
       toggleEnhanced: () => setUseEnhanced((v) => !v),
       /** what's shown in the captured preview */
-      preview: useEnhanced && enhanced ? enhanced : captured,
+      preview: shown,
     },
     ocr: {
       ocrBusy,
@@ -532,6 +633,8 @@ export function useScanSession({ onScanCreated, onScanUpdated, onNeedProfile }: 
       selectGroupOption,
       toggleGroup,
       closeFillFlow,
+      /** From the result back to the values, keeping every edit. */
+      backToReview: () => setResultOpen(false),
       dismissDetection: () => setDetection(null),
     },
     crop: { cropOpen, openCrop: () => setCropOpen(true), closeCrop: () => setCropOpen(false) },

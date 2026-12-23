@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react'
 import { animate, motion, useMotionValue, useTransform, useReducedMotion } from 'framer-motion'
 import type { AnimationPlaybackControls } from 'framer-motion'
-import { EASE_OUT_SOFT } from '../lib/motion'
+
+const EASE_OUT_SOFT = [0.22, 1, 0.36, 1] as const
 
 interface CompareSliderProps {
   beforeSrc: string
@@ -41,7 +42,7 @@ export default function CompareSlider({ beforeSrc, afterSrc }: CompareSliderProp
 
   return (
     <div
-      className="relative select-none overflow-hidden rounded-2xl border border-border bg-surface-2 [cursor:ew-resize] [touch-action:pan-y]"
+      className="relative select-none overflow-hidden rounded-2xl bg-surface-2 [cursor:ew-resize] [touch-action:pan-y]"
       onPointerDown={cancelIntro}
     >
       <img src={afterSrc} alt="Filled form" draggable={false} className="pointer-events-none block w-full" />
@@ -51,14 +52,14 @@ export default function CompareSlider({ beforeSrc, afterSrc }: CompareSliderProp
           src={beforeSrc}
           alt=""
           draggable={false}
-          className="absolute inset-0 h-full w-full object-cover"
+          className="absolute inset-0 h-full w-full object-fill"
         />
       </motion.div>
 
-      <span className="pointer-events-none absolute left-2.5 top-2.5 rounded-full bg-black/60 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-white backdrop-blur-sm">
+      <span className="pointer-events-none absolute left-2.5 top-2.5 rounded-full bg-black/70 px-2.5 py-1 text-xs text-white">
         Original
       </span>
-      <span className="pointer-events-none absolute right-2.5 top-2.5 rounded-full bg-accent/80 px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-white backdrop-blur-sm">
+      <span className="pointer-events-none absolute right-2.5 top-2.5 rounded-full bg-black/70 px-2.5 py-1 text-xs text-white">
         Filled
       </span>
 
@@ -67,7 +68,7 @@ export default function CompareSlider({ beforeSrc, afterSrc }: CompareSliderProp
         style={{ left }}
         aria-hidden
       >
-        <span className="absolute left-1/2 top-1/2 flex size-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center gap-[2.5px] rounded-full bg-white text-text shadow-[0_2px_10px_rgba(0,0,0,0.3)]">
+        <span className="absolute left-1/2 top-1/2 flex size-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center gap-[2.5px] rounded-full bg-white text-[#211d19] shadow-[0_2px_10px_rgba(0,0,0,0.3)]">
           <span className="h-2.5 w-0.5 rounded-full bg-current opacity-75" />
           <span className="h-2.5 w-0.5 rounded-full bg-current opacity-75" />
         </span>

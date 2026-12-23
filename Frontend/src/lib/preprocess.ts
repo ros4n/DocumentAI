@@ -272,13 +272,20 @@ async function withOpenCv(dataUrl: string, opts: PreprocessOptions): Promise<Pre
     const gray = bag.keep(new cv.Mat())
     cv.cvtColor(working, gray, cv.COLOR_RGBA2GRAY)
 
-    const kSize =
-      Math.max(15, Math.round(Math.max(gray.cols, gray.rows) / 60)) | 1 // odd
-    const bgKernel = bag.keep(
-      cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(kSize, kSize))
-    )
+    // Page lighting is smooth, so estimate it on a quarter-size copy. The same
+    // closing at full size froze the app for seconds on every photo.
     const bg = bag.keep(new cv.Mat())
-    cv.morphologyEx(gray, bg, cv.MORPH_CLOSE, bgKernel)
+    {
+      const k = 0.25
+      const small = bag.keep(new cv.Mat())
+      cv.resize(gray, small, new cv.Size(0, 0), k, k, cv.INTER_AREA)
+      const kSize = Math.max(5, Math.round((Math.max(gray.cols, gray.rows) / 60) * k)) | 1 // odd
+      const kernel = bag.keep(
+        cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(kSize, kSize))
+      )
+      cv.morphologyEx(small, small, cv.MORPH_CLOSE, kernel)
+      cv.resize(small, bg, new cv.Size(gray.cols, gray.rows), 0, 0, cv.INTER_LINEAR)
+    }
     const flat = bag.keep(new cv.Mat())
     cv.divide(gray, bg, flat, 255)
 

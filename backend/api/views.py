@@ -22,6 +22,8 @@ from .field_detect import (
     vlm_configured,
 )
 
+logger = logging.getLogger(__name__)
+
 
 def seed_profile(user, name=''):
     try:
